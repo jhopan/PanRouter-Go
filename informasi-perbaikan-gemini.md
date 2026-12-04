@@ -204,3 +204,86 @@ go vet ./...
 
 Untuk menguji jalur nyata: arahkan client ke gateway lokal, kirim satu request
 yang membawa system prompt besar, lalu cari baris relokasi di log.
+
+---
+
+## 10. Pergeseran katalog model — 2026-12-04
+
+Katalog Antigravity berubah, dan **id model yang lama sudah tidak dilayani**.
+Ini penyebab kegagalan baru; bukan kuota, dan bukan User-Agent.
+
+Diukur lewat `v1internal:fetchAvailableModels` pada 2026-12-04. Katalognya
+sekarang **21 id**:
+
+```text
+gemini-2.5-flash            gemini-2.5-flash-lite     gemini-2.5-flash-thinking
+gemini-3-flash              gemini-3.1-flash-image    gemini-3.1-flash-lite
+gemini-3.5-flash-lite       gemini-3.8-flash-tiered
+gemini-4-hydrogen-low       gemini-4-hydrogen-medium  gemini-4-hydrogen-high
+gemini-4-hydrogen-xhigh     gemini-4-hydrogen-sonar
+gemini-4-hydrogen-tiered-high   gemini-4-hydrogen-tiered-xhigh
+tab_flash_lite_preview      tab_jump_flash_lite_preview
+claude-opus-5-5-disabled    claude-sonnet-5-5-disabled
+gemini-4-carbon-disabled    gemini-4-neon-disabled
+```
+
+Status per id, pada akun yang sama:
+
+| id | hasil |
+|---|---|
+| `gemini-3.8-flash-tiered` | **200** |
+| `gemini-3.8-flash-high` / `-medium` | 404 `NOT_FOUND` |
+| `gemini-4-hydrogen-xhigh` | **200** |
+| `gemini-4-hydrogen-tiered-high` | **200** |
+| `gemini-4-hydrogen-high` / `-sonar` | 403 `Verify your account to continue.` |
+| `gemini-2.5-flash` | 403 (id ada, akun belum terverifikasi) |
+| `gemini-4-carbon-medium` | 404 |
+| `gemini-3-flash` | 404 |
+| `claude-sonnet-4-6` | 404 |
+| `claude-opus-5-5-thinking` | 403 |
+| `claude-sonnet-5-5` | 404 |
+
+**Cara membaca hasilnya:**
+
+- **404 `NOT_FOUND`** = id itu tidak ada lagi. Bukan salah akun.
+- **403 `Verify your account to continue.`** = id itu **ada**, tapi akun belum
+  terverifikasi untuknya. Gerbang eligibility, bukan id yang hilang.
+
+### Apa artinya untuk tiap model
+
+| model | status |
+|---|---|
+| **Gemini 3.8 Flash** | satu id saja: `gemini-3.8-flash-tiered`. Tier `high/medium/low` tidak lagi ada di id — ia dikirim di `generationConfig.thinkingLevel`. |
+| **Gemini 4 Hydrogen** | keluarga pengganti; tier punya id sendiri. Akun belum terverifikasi dapat 403. |
+| **Gemini 4 Neon** | ada di katalog tapi `-disabled`. **Belum bisa dipakai.** |
+| **Gemini 4 Carbon / Argon** | 404. Pensiun. |
+| **Claude** | 4.6 dihapus; 5.5 hanya muncul sebagai `-disabled`. **Tidak bertahan di lane ini.** |
+
+### Yang diperbaiki di kode
+
+1. `antigravityUpstreamModelIDs`: seluruh keluarga 3.8 → `gemini-3.8-flash-tiered`,
+   ditambah baris Hydrogen. Ini perbaikan utamanya: sebelumnya
+   `gemini-3.8-flash-high` dikirim apa adanya dan dijawab 404.
+2. **Tier dialirkan dari id klien.** Setelah keluarga 3.8 runtuh jadi satu id,
+   satu-satunya tempat tier bertahan adalah sufiks pada id klien (`-medium`) atau
+   `reasoning_effort` di body. `AntigravityEffortTier` kini membaca sufiks id, dan
+   `ForwardGemini` meneruskan tier itu ke `AntigravityThinkingFor`. Tanpa ini,
+   klien yang meminta `low` diam-diam mendapat `high`.
+3. **Alias diselesaikan sampai ke wire id.** `gemini-3-flash` adalah alias ke
+   `gemini-3.8-flash-high`; `AntigravityUpstreamModel` kini menjalankan tabel
+   sekali lagi setelah normalisasi, sehingga alias tidak pernah mengirim id mati.
+4. Registry provider dan katalog web (`web/src/lib/models.ts`) ditambah Hydrogen
+   dan `gemini-3.8-flash-tiered`, supaya id yang dirutekan sama dengan id yang
+   ditawarkan dashboard.
+
+### Cara mengukur ulang kapan saja
+
+```bash
+curl -s -X POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"project":"aicode-consumers"}' | jq -r '.models | keys[]'
+```
+
+Katalog ini berubah tanpa pemberitahuan. Kalau sebuah model tiba-tiba gagal,
+**jalankan perintah di atas lebih dulu** sebelum menuduh kuota atau fingerprint.

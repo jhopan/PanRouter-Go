@@ -1,5 +1,54 @@
 # Changelog
 
+## [v1.0.12] - 2026-12-04
+
+### fix(antigravity): route the 3.8 family onto its one tiered id and add Gemini 4 Hydrogen
+
+The Antigravity catalogue changed and the ids this port was sending no longer
+exist. Gemini 3.8 Flash failed on every account, and the failure looked like the
+old quota refusal until the ids were measured.
+
+Measured 2026-12-04 with `v1internal:fetchAvailableModels` (21 ids) and one turn
+per id:
+
+| id | answer |
+|---|---|
+| `gemini-3.8-flash-tiered` | **200** |
+| `gemini-3.8-flash-high`, `-medium` | 404 `NOT_FOUND` |
+| `gemini-4-hydrogen-xhigh`, `-tiered-high` | **200** |
+| `gemini-4-hydrogen-high`, `-sonar` | 403 "Verify your account" |
+| `gemini-4-carbon-medium`, `gemini-3-flash` | 404 |
+| `claude-sonnet-4-6` | 404 |
+| `claude-sonnet-5-5` | 404 |
+
+The catalogue lists Carbon, Argon, both Claude families and Neon only as
+`-disabled`: Neon is not usable yet, and Claude does not survive on this lane —
+4.6 is gone and 5.5 is disabled upstream.
+
+What changed:
+
+- `antigravityUpstreamModelIDs` maps every 3.8 spelling onto
+  `gemini-3.8-flash-tiered` and gains the eight Hydrogen rows. The retired
+  families keep their rows so a pinned id surfaces the backend's own 404 instead
+  of being silently rerouted.
+- The tier now travels with the client's id. With one backend id left, the only
+  places the tier survives are the id's own suffix (`-medium`) and
+  `reasoning_effort`; `AntigravityEffortTier` reads the suffix and `ForwardGemini`
+  passes the result into `AntigravityThinkingFor`. Without it, a client asking for
+  `low` silently received `high`.
+- `AntigravityUpstreamModel` resolves a synonym through the wire table once more,
+  so `gemini-3-flash` (an alias to `gemini-3.8-flash-high`) can no longer emit a
+  dead id.
+- The provider registry and the dashboard catalogue (`web/src/lib/models.ts`)
+  gain Hydrogen and `gemini-3.8-flash-tiered`, which is what the parity test
+  requires.
+
+Verification: `go test ./internal/translator/ ./internal/providers/` pass, and a
+live turn for `gemini-3.8-flash` reaches the backend as
+`gemini-3.8-flash-tiered` (visible in the answer's own error body), while
+`gemini-4-hydrogen-xhigh` answers 200.
+
+
 ## [v1.0.11] - 2026-11-21
 
 ### fix(antigravity): a bare quota refusal goes straight to the relocation

@@ -502,8 +502,19 @@ func NormalizeAntigravityModel(model string) string {
 // Port of open-sse/providers/registry/antigravity.js (upstream
 // decolua/9router#a07ed95b, refreshed by #24034f69). Every value was probed
 // live against daily-cloudcode-pa.googleapis.com on 2026-10-09.
+//
+// Refreshed 2026-12-04 against the live `v1internal:fetchAvailableModels`
+// catalog, which now serves 21 ids: the 3.8 family collapsed to
+// `gemini-3.8-flash-tiered`, Gemini 4 Hydrogen arrived, and Carbon, Argon and
+// both Claude families are listed only as `-disabled` (a request for them
+// answers 404). See the per-family comments below for the measurement each row
+// rests on.
 var antigravityUpstreamModelIDs = map[string]string{
-	// Gemini 4 Carbon serves one backend id per tier; the bare catalog id is medium tier.
+	// Gemini 4 Carbon is RETIRED: the live catalog of 2026-12-04 lists only
+	// `gemini-4-carbon-disabled`, and `gemini-4-carbon-medium` answers 404
+	// NOT_FOUND. The rows stay so a pinned id resolves to the id that was
+	// served, and the failure surfaces as the backend's own 404 rather than a
+	// silent reroute.
 	"gemini-4-carbon":        "gemini-4-carbon-medium",
 	"gemini-4-carbon-high":   "gemini-4-carbon-high",
 	"gemini-4-carbon-medium": "gemini-4-carbon-medium",
@@ -513,12 +524,29 @@ var antigravityUpstreamModelIDs = map[string]string{
 	"gemini-4-argon-high":   "gemini-4-argon-high",
 	"gemini-4-argon-medium": "gemini-4-argon-medium",
 	"gemini-4-argon-low":    "gemini-4-argon-low",
-	// The 3.8 family serves one backend id per tier. The bare catalog id is
-	// the medium tier.
-	"gemini-3.8-flash":        "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-high":   "gemini-3.8-flash-high",
-	"gemini-3.8-flash-medium": "gemini-3.8-flash-medium",
-	"gemini-3.8-flash-low":    "gemini-3.8-flash-low",
+	// The 3.8 family collapsed into ONE tiered backend id: measured
+	// 2026-12-04, `gemini-3.8-flash-tiered` answers 200 while
+	// `gemini-3.8-flash-high` and `-medium` both answer 404 NOT_FOUND. The
+	// tier rides in generationConfig, not in the id.
+	"gemini-3.8-flash":        "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-high":   "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-medium": "gemini-3.8-flash-tiered",
+	"gemini-3.8-flash-low":    "gemini-3.8-flash-tiered",
+	// Gemini 4 Hydrogen is the family the live catalog serves now; each tier
+	// has its own backend id, and the bare id is the medium tier (the same
+	// convention as the retired Carbon/Argon rows above). Measured 200 on
+	// 2026-12-04 for -xhigh and -tiered-high; the rest exist in
+	// fetchAvailableModels and are refused with 403 "Verify your account"
+	// until the account is verified, which is an eligibility answer, not a
+	// missing id.
+	"gemini-4-hydrogen":              "gemini-4-hydrogen-medium",
+	"gemini-4-hydrogen-low":          "gemini-4-hydrogen-low",
+	"gemini-4-hydrogen-medium":       "gemini-4-hydrogen-medium",
+	"gemini-4-hydrogen-high":         "gemini-4-hydrogen-high",
+	"gemini-4-hydrogen-xhigh":        "gemini-4-hydrogen-xhigh",
+	"gemini-4-hydrogen-sonar":        "gemini-4-hydrogen-sonar",
+	"gemini-4-hydrogen-tiered-high":  "gemini-4-hydrogen-tiered-high",
+	"gemini-4-hydrogen-tiered-xhigh": "gemini-4-hydrogen-tiered-xhigh",
 	// 3.7 and 3.6 share one tiered backend id per family.
 	"gemini-3.7-flash":        "gemini-3.7-flash-tiered",
 	"gemini-3.7-flash-high":   "gemini-3.7-flash-tiered",
@@ -572,7 +600,18 @@ func AntigravityUpstreamModel(model string) string {
 	if resolved, ok := antigravityUpstreamModelIDs[base]; ok {
 		return stripParenthesisedSuffix(resolved)
 	}
-	return NormalizeAntigravityModel(base)
+	// A synonym resolves to a CLIENT-facing id, and that id still needs the
+	// table: `gemini-3-flash` aliases onto `gemini-3.8-flash-high`, whose wire
+	// id is the tiered one. Returning the alias unchanged is how a dead id
+	// would reach Google.
+	normalized := NormalizeAntigravityModel(base)
+	if normalized != base {
+		key := stripParenthesisedSuffix(strings.ToLower(strings.TrimSpace(normalized)))
+		if resolved, ok := antigravityUpstreamModelIDs[key]; ok {
+			return stripParenthesisedSuffix(resolved)
+		}
+	}
+	return normalized
 }
 
 // AntigravityEffortTier reads the reasoning tier a client asked for, mirroring
@@ -584,6 +623,13 @@ func AntigravityUpstreamModel(model string) string {
 func AntigravityEffortTier(model string, clientBody []byte) string {
 	if idx := strings.Index(model, "("); idx != -1 && strings.HasSuffix(model, ")") {
 		return antigravityNormalizeTier(strings.ToLower(strings.TrimSpace(model[idx+1 : len(model)-1])))
+	}
+	// The id's own tier suffix is the other place a client names one, and since
+	// the 3.8 family collapsed onto a single tiered backend id it is the only
+	// one left there: `gemini-3.8-flash-medium` reaches Google as
+	// `gemini-3.8-flash-tiered` with thinkingLevel MEDIUM.
+	if tier := antigravityTierFromID(model); tier != "" {
+		return tier
 	}
 	if len(clientBody) == 0 {
 		return ""
@@ -668,6 +714,24 @@ func AntigravityTieredModel(model string, clientBody []byte) string {
 		}
 	}
 	return AntigravityUpstreamModel(model)
+}
+
+// antigravityTierFromID reads the effort a catalog id names, if any. The
+// "-tiered" families name no tier (their level is a separate choice), and a
+// "-thinking" suffix is a capability, not a level.
+func antigravityTierFromID(model string) string {
+	base := stripParenthesisedSuffix(strings.ToLower(strings.TrimSpace(model)))
+	switch {
+	case strings.HasSuffix(base, "-xhigh"):
+		return "high"
+	case strings.HasSuffix(base, "-high"):
+		return "high"
+	case strings.HasSuffix(base, "-medium"):
+		return "medium"
+	case strings.HasSuffix(base, "-low"):
+		return "low"
+	}
+	return ""
 }
 
 // stripParenthesisedSuffix removes a trailing "(level)" from an id, if any.
@@ -1066,6 +1130,10 @@ func wrapForAntigravity(geminiBody []byte, projectID, modelName, identityPrompt 
 	// proxy.ForwardGemini normalises the model before calling this, so the
 	// synonym lookup inside AntigravityUpstreamModel is idempotent and the two
 	// layers cannot disagree on the id that reaches Google.
+	// The client's id suffix is the last place its tier survives: once the 3.8
+	// family collapsed onto one backend id, the wire id no longer names a
+	// level. Resolve it here, before the id is rewritten.
+	clientTier := AntigravityEffortTier(modelName, nil)
 	modelName = AntigravityUpstreamModel(modelName)
 
 	// A body that already carries a requestId in the Hub's own shape keeps it:
@@ -1122,7 +1190,7 @@ func wrapForAntigravity(geminiBody []byte, projectID, modelName, identityPrompt 
 	// that pass needs the thinking budget to size the output budget: Claude
 	// answers 400 "`max_tokens` must be greater than `thinking.budget_tokens`"
 	// when the request carries a thinking budget and no output budget.
-	geminiBody = antigravityApplyWireThinking(geminiBody, modelName)
+	geminiBody = antigravityApplyWireThinking(geminiBody, modelName, clientTier)
 	geminiBody = antigravityApplyOutputBudget(geminiBody, modelName)
 	// The lane's prompting shape: the client's own identity opens the system
 	// instruction, and a user turn's text is wrapped in the request tags.

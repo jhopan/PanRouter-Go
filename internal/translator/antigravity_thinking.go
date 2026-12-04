@@ -22,12 +22,19 @@ import (
 // body it was translated into. Both are needed: the intent lives in the
 // client's body (reasoning_effort, thinking, thinking_budget) and the config
 // lives in the Gemini body.
-func AntigravityThinkingFor(geminiBody, openaiBody []byte, wireModel string) []byte {
+func AntigravityThinkingFor(geminiBody, openaiBody []byte, wireModel string, clientTier ...string) []byte {
 	_, known := AntigravityThinkingDialectFor(wireModel)
 	if !known {
 		return geminiBody
 	}
-	effort := antigravityRequestedEffort(openaiBody)
+	// The client's id suffix is its tier, and since the 3.8 family collapsed
+	// onto one backend id it is the only place that tier survives: the wire id
+	// no longer names a level. A caller that resolved the tier passes it here;
+	// the body's own effort is the fallback.
+	effort := firstAntigravityTier(clientTier)
+	if effort == "" {
+		effort = antigravityRequestedEffort(openaiBody)
+	}
 	level, budget := antigravityThinkingChoice(wireModel, effort)
 
 	var m map[string]any
@@ -65,6 +72,17 @@ func AntigravityThinkingFor(geminiBody, openaiBody []byte, wireModel string) []b
 	return out
 }
 
+// firstAntigravityTier returns the first non-empty tier from a variadic
+// argument, so a caller can pass "none" as an empty string.
+func firstAntigravityTier(tiers []string) string {
+	for _, t := range tiers {
+		if strings.TrimSpace(t) != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 // antigravityApplyWireThinking puts the thinkingConfig on the wire in the
 // dialect the model family speaks.
 //
@@ -86,7 +104,7 @@ func AntigravityThinkingFor(geminiBody, openaiBody []byte, wireModel string) []b
 //
 // A body with no thinking at all gets the model's own published default, which
 // is what the shipped client sends for that model.
-func antigravityApplyWireThinking(geminiBody []byte, wireModel string) []byte {
+func antigravityApplyWireThinking(geminiBody []byte, wireModel string, clientTier ...string) []byte {
 	dialect, known := AntigravityThinkingDialectFor(wireModel)
 	if !known {
 		return geminiBody
@@ -128,7 +146,14 @@ func antigravityApplyWireThinking(geminiBody []byte, wireModel string) []byte {
 				delete(tc, "thinkingBudget")
 				tc["thinkingLevel"] = antigravityLevelForBudget(numberValue(budget))
 			} else {
-				tc["thinkingLevel"] = antigravityDefaultLevel(wireModel)
+				// The client's own tier wins over the wire id's default: a
+				// tiered id names the top tier, and a caller that asked for a
+				// lower one must not silently get the top.
+				level := antigravityDefaultLevel(wireModel)
+				if tier := firstAntigravityTier(clientTier); tier != "" {
+					level = tier
+				}
+				tc["thinkingLevel"] = level
 			}
 		}
 		if _, ok := tc["includeThoughts"]; !ok {

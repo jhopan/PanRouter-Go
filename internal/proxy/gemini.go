@@ -106,7 +106,10 @@ func ForwardGemini(ctx context.Context, client *http.Client, cfg *providers.Prov
 			// that on every agent turn, and the level/budget comes from the
 			// client's own effort or the model's own tier.
 			wireModel := translator.AntigravityUpstreamModel(modelName)
-			geminiBody = translator.AntigravityThinkingFor(geminiBody, body, wireModel)
+			// The tier travels with the client's own id and body; the wire id no
+			// longer names it.
+			geminiBody = translator.AntigravityThinkingFor(geminiBody, body, wireModel,
+				translator.AntigravityEffortTier(modelName, body))
 			wrapped, err := translator.WrapForAntigravityWithIdentity(geminiBody, projectID, modelName,
 				providers.AntigravityGenericSystemPromptForToken(apiKey), sessID)
 			if err != nil {

@@ -717,29 +717,38 @@ func TestWrapForAntigravity_NormalizesTriggerSystemPrompt(t *testing.T) {
 // production, and both tables are hand-maintained, so the invariant is checked
 // rather than trusted.
 var antigravityBackendModels = map[string]bool{
-	"gemini-pro-agent":         true,
-	"gemini-3.1-pro-low":       true,
-	"gemini-3.8-flash-high":    true,
-	"gemini-3.8-flash-medium":  true,
-	"gemini-3.8-flash-low":     true,
-	"gemini-4-carbon-high":     true,
-	"gemini-4-carbon-medium":   true,
-	"gemini-4-carbon-low":      true,
-	"gemini-4-argon-high":      true,
-	"gemini-4-argon-medium":    true,
-	"gemini-4-argon-low":       true,
-	"gemini-3.7-flash-tiered":  true,
-	"gemini-3.6-flash-tiered":  true,
-	"claude-sonnet-5-5-high":   true,
-	"claude-sonnet-5-5-medium": true,
-	"claude-sonnet-5-5-low":    true,
-	"claude-opus-5-5-high":     true,
-	"claude-opus-5-5-medium":   true,
-	"claude-opus-5-5-low":      true,
-	"claude-sonnet-4-6":        true,
-	"claude-opus-4-6-thinking": true,
-	"gpt-oss-120b-medium":      true,
-	"gemini-3.1-flash-image":   true,
+	"gemini-pro-agent":   true,
+	"gemini-3.1-pro-low": true,
+	// Live catalog of 2026-12-04: the 3.8 family serves only the tiered id.
+	"gemini-3.8-flash-tiered":        true,
+	"gemini-3.8-flash-high":          true,
+	"gemini-3.8-flash-medium":        true,
+	"gemini-3.8-flash-low":           true,
+	"gemini-4-hydrogen-low":          true,
+	"gemini-4-hydrogen-medium":       true,
+	"gemini-4-hydrogen-high":         true,
+	"gemini-4-hydrogen-xhigh":        true,
+	"gemini-4-hydrogen-sonar":        true,
+	"gemini-4-hydrogen-tiered-high":  true,
+	"gemini-4-hydrogen-tiered-xhigh": true,
+	"gemini-4-carbon-high":           true,
+	"gemini-4-carbon-medium":         true,
+	"gemini-4-carbon-low":            true,
+	"gemini-4-argon-high":            true,
+	"gemini-4-argon-medium":          true,
+	"gemini-4-argon-low":             true,
+	"gemini-3.7-flash-tiered":        true,
+	"gemini-3.6-flash-tiered":        true,
+	"claude-sonnet-5-5-high":         true,
+	"claude-sonnet-5-5-medium":       true,
+	"claude-sonnet-5-5-low":          true,
+	"claude-opus-5-5-high":           true,
+	"claude-opus-5-5-medium":         true,
+	"claude-opus-5-5-low":            true,
+	"claude-sonnet-4-6":              true,
+	"claude-opus-4-6-thinking":       true,
+	"gpt-oss-120b-medium":            true,
+	"gemini-3.1-flash-image":         true,
 }
 
 func TestAntigravityModelIDsResolveToServedBackends(t *testing.T) {
@@ -772,10 +781,19 @@ func TestAntigravityUpstreamModel(t *testing.T) {
 		// being appended on top of the id's preset.
 		{"claude-sonnet-5-5-medium(low)", "claude-sonnet-5-5-medium"},
 		{"claude-sonnet-5-5(high)", "claude-sonnet-5-5-high"},
-		// The tiered Gemini families.
-		{"gemini-3.8-flash", "gemini-3.8-flash-medium"},
-		{"gemini-3.8-flash-low", "gemini-3.8-flash-low"},
-		{"gemini-3.8-flash-high", "gemini-3.8-flash-high"},
+		// The 3.8 family serves ONE tiered id since 2026-12-04: the per-tier
+		// ids answer 404, so every client spelling must land on the tiered one
+		// and the tier rides in generationConfig.
+		{"gemini-3.8-flash", "gemini-3.8-flash-tiered"},
+		{"gemini-3.8-flash-low", "gemini-3.8-flash-tiered"},
+		{"gemini-3.8-flash-high", "gemini-3.8-flash-tiered"},
+		{"gemini-3.8-flash-tiered", "gemini-3.8-flash-tiered"},
+		// Gemini 4 Hydrogen has one backend id per tier.
+		{"gemini-4-hydrogen", "gemini-4-hydrogen-medium"},
+		{"gemini-4-hydrogen-high", "gemini-4-hydrogen-high"},
+		{"gemini-4-hydrogen-low", "gemini-4-hydrogen-low"},
+		{"gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-xhigh"},
+		{"gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-high"},
 		{"gemini-4-argon", "gemini-4-argon-medium"},
 		{"gemini-4-argon-high", "gemini-4-argon-high"},
 		{"gemini-4-argon-medium", "gemini-4-argon-medium"},
@@ -788,9 +806,9 @@ func TestAntigravityUpstreamModel(t *testing.T) {
 		{"gemini-3.6-flash-medium", "gemini-3.6-flash-tiered"},
 		{"gemini-3.1-pro-high", "gemini-pro-agent"},
 		{"gemini-3.1-pro-low", "gemini-3.1-pro-low"},
-		// A retired id resolves through its synonym family first, so the 3.5
-		// high tier lands on the 3.8 high backend rather than on medium.
-		{"gemini-3.5-flash-high", "gemini-3.8-flash-high"},
+		// A retired id resolves through its synonym family first, and since
+		// 2026-12-04 every 3.8 spelling lands on the one tiered backend id.
+		{"gemini-3.5-flash-high", "gemini-3.8-flash-tiered"},
 		// An unknown id passes through untouched.
 		{"claude-sonnet-4-6", "claude-sonnet-4-6"},
 		{"some-model-this-port-never-saw", "some-model-this-port-never-saw"},

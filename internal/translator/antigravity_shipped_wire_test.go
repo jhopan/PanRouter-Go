@@ -60,9 +60,9 @@ func TestAntigravityLabelsCarryTheShippedModelEnum(t *testing.T) {
 		model string
 		want  string
 	}{
-		{"gemini-3.8-flash-medium", "MODEL_PLACEHOLDER_M319"},
-		{"gemini-3.8-flash-high", "MODEL_PLACEHOLDER_M318"},
-		{"gemini-3.8-flash-low", "MODEL_PLACEHOLDER_M320"},
+		{"gemini-3.8-flash-medium", "MODEL_PLACEHOLDER_M322"},
+		{"gemini-3.8-flash-high", "MODEL_PLACEHOLDER_M322"},
+		{"gemini-3.8-flash-low", "MODEL_PLACEHOLDER_M322"},
 		{"gemini-3.8-flash-tiered", "MODEL_PLACEHOLDER_M322"},
 		{"claude-sonnet-4-6", "MODEL_PLACEHOLDER_M35"},
 		{"claude-opus-4-6-thinking", "MODEL_PLACEHOLDER_M26"},
