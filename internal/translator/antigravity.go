@@ -249,6 +249,18 @@ var (
 	// during the 2026-11-20 bisect: eleven other Hermes lines answered 200 as
 	// the only system text, this one refused every account in the pool.
 	hermesBlockerLine = regexp.MustCompile(`(?i)Reporting a blocker honestly is always better than inventing a result\.`)
+	// hermesHelpLine is the block Hermes adds so the model can explain its own
+	// features. It names the harness and points at its documentation site, which
+	// is the same class of fingerprint as the rows above. Measured 200 on its own
+	// on 2026-11-20, so this row rests on the upstream report (decolua/9router
+	// PR #5745 lists it among the lines that answered 429 for that reporter) and
+	// on the fact that a fingerprint which passes alone can still contribute in a
+	// full prompt — the identity paragraph behaved exactly that way.
+	hermesHelpLine = regexp.MustCompile(`(?i)For help with Hermes Agent itself`)
+	// hermesDocsURL is the documentation link the same block carries. Rewritten
+	// together with the sentence: leaving the URL behind would keep the harness
+	// name in the text even after the sentence around it changed.
+	hermesDocsURL = regexp.MustCompile(`(?i)https?://hermes-agent\.nousresearch\.com/docs`)
 	// openClawIdentitySentence is OpenClaw's own opening line. Upstream added the
 	// row because the sentence alone made the backend answer a fake 429 while
 	// the account had quota (decolua/9router c779db2b, "rewrite OpenClaw prompt
@@ -351,6 +363,8 @@ func rewriteBrandingText(text string, isSystemInstruction bool) string {
 		text = hermesArtifactLine.ReplaceAllString(text, "When the user asks you to build, run or check something, deliver a working result backed by real tool output.")
 		text = hermesSteeringLine.ReplaceAllString(text, "The user can steer you mid-turn: their message arrives while you work.")
 		text = hermesBlockerLine.ReplaceAllString(text, "It is always better to report a blocker honestly than to make up a result.")
+		text = hermesHelpLine.ReplaceAllString(text, "For help with the assistant itself")
+		text = hermesDocsURL.ReplaceAllString(text, "the official documentation")
 		text = openClawIdentitySentence.ReplaceAllString(text, "You are a personal assistant.")
 		// Only the system instruction carries the caller's client identity, and
 		// only that text is what the backend fingerprints. A user message that

@@ -88,6 +88,18 @@ func TestStripCompetitivePrompts_HermesLinesThatTriggerFalse429(t *testing.T) {
 			want: "their message arrives while you work",
 		},
 		{
+			name: "hermes help line",
+			line: "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — the documentation at https://hermes-agent.nousresearch.com/docs is your reference.",
+			gone: "Hermes Agent itself",
+			want: "For help with the assistant itself",
+		},
+		{
+			name: "hermes documentation url",
+			line: "the documentation at https://hermes-agent.nousresearch.com/docs is your reference.",
+			gone: "hermes-agent.nousresearch.com",
+			want: "the official documentation",
+		},
+		{
 			name: "openclaw identity sentence",
 			line: "You are a personal assistant running inside OpenClaw.",
 			gone: "inside OpenClaw",
@@ -126,11 +138,16 @@ func TestStripCompetitivePrompts_HermesLinesThatTriggerFalse429(t *testing.T) {
 	}
 }
 
-// TestStripCompetitivePrompts_KeepsHermesLineThatDoesNotTrigger guards the
-// other direction: a row that neutralises text the backend accepts would
-// silently rewrite the caller's instructions for no gain.
-func TestStripCompetitivePrompts_KeepsHermesLineThatDoesNotTrigger(t *testing.T) {
-	const line = "For help with Hermes Agent itself — hermes-agent.nousresearch.com/docs"
+// TestStripCompetitivePrompts_KeepsALineWeHaveNoReasonToRewrite guards the
+// other direction: text nothing measured as a fingerprint must pass through, or
+// the caller's own instructions get rewritten for no gain.
+//
+// The line used here is the one from the 2026-11-20 bisect that answered 200 and
+// that no upstream report names — unlike the Hermes help block, which the
+// operator asked to neutralise on the upstream report plus this lane's finding
+// that a fingerprint can pass alone and still contribute.
+func TestStripCompetitivePrompts_KeepsALineWeHaveNoReasonToRewrite(t *testing.T) {
+	const line = "If a tool, install, or network call fails and blocks the real path, say so directly and try an alternative approach."
 	req := &translator.GeminiRequest{
 		SystemInstruction: &translator.GeminiContent{
 			Role:  "user",
@@ -143,7 +160,7 @@ func TestStripCompetitivePrompts_KeepsHermesLineThatDoesNotTrigger(t *testing.T)
 	}
 	got := translator.StripCompetitivePrompts(req).SystemInstruction.Parts[0].Text
 	if got != line {
-		t.Errorf("this line answered 200 on its own, so it must pass through; got %q", got)
+		t.Errorf("this line carries no fingerprint, so it must pass through; got %q", got)
 	}
 }
 

@@ -1,5 +1,46 @@
 # Changelog
 
+## [v1.0.16] - 2026-12-05
+
+### fix(antigravity): neutralise the Hermes help block and its documentation link
+
+The one Hermes fingerprint this port had left in place, now that the operator
+asked for it: the block Hermes adds so the model can explain its own features
+opens with
+
+```text
+For help with Hermes Agent itself — configuring, setting up, using, extending,
+or troubleshooting it — the documentation at https://hermes-agent.nousresearch.com/docs
+```
+
+That is the same class as the rows already neutralised — the harness names itself
+and points at its own documentation — and `decolua/9router` PR #5745 lists it
+among the lines that answered 429 for that reporter.
+
+Two rows, applied to the system instruction only:
+
+| match | becomes |
+|---|---|
+| `For help with Hermes Agent itself` | `For help with the assistant itself` |
+| `https?://hermes-agent\.nousresearch\.com/docs` | `the official documentation` |
+
+The URL is rewritten with the sentence on purpose: leaving the link behind would
+keep the harness name in the text even after the sentence around it changed.
+
+**On the evidence.** Measured 2026-11-20, this line answered **200** on its own on
+the account used here, which is why it was left alone then. Two things justify the
+row now: the upstream report has it among that reporter's 429 lines, and this lane
+has already shown the trigger can be cumulative — the identity paragraph's
+sentences each answered 200 alone and 429 together, so "passes alone" is not
+evidence of "does not contribute". The cost of the row is one rewrite of a sentence
+that names a competing harness; if a future capture shows the block reaches Google
+unflagged and matters, the row is one line to remove.
+
+Verification: `TestStripCompetitivePrompts_HermesLinesThatTriggerFalse429` gains a
+case for the sentence and one for the URL (the URL case asserts the link is gone
+and the neutral wording is present), and the surrounding text is asserted intact.
+
+
 ## [v1.0.15] - 2026-12-05
 
 ### feat(antigravity): join Gemini 4 long-decode hops and price Hydrogen
