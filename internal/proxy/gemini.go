@@ -266,6 +266,27 @@ func ForwardGemini(ctx context.Context, client *http.Client, cfg *providers.Prov
 			}
 		}
 	}
+	// Gemini 4 long decode: a request above one hop returns CONTINUATION plus a
+	// token, and the remaining hops are joined here so the client sees one turn.
+	if resp.StatusCode == http.StatusOK && antigravityLane {
+		if hopModel, wanted := antigravityWantsLongDecode(sendBody); wanted {
+			hop := func(hopCtx context.Context, token string) (*http.Response, error) {
+				hopBody, berr := antigravityWithContinuationToken(sendBody, token)
+				if berr != nil {
+					return nil, berr
+				}
+				hopReq, rerr := http.NewRequestWithContext(hopCtx, "POST", requestURL, bytes.NewReader(hopBody))
+				if rerr != nil {
+					return nil, rerr
+				}
+				for k, v := range headers {
+					hopReq.Header.Set(k, v)
+				}
+				return client.Do(hopReq)
+			}
+			resp = antigravityWrapLongDecode(ctx, resp, isStream, hop, hopModel)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, constants.UpstreamErrLimit))
 		resp.Body.Close()

@@ -1,5 +1,48 @@
 # Changelog
 
+## [v1.0.15] - 2026-12-05
+
+### feat(antigravity): join Gemini 4 long-decode hops and price Hydrogen
+
+Three items from the port list; the third turned out to be already done.
+
+**Long decode.** One Antigravity request returns at most 64K output tokens. With
+more budget left the candidate ends with `finishReason: "CONTINUATION"` plus a
+`continuationToken`, and the caller must re-send the identical request carrying
+that token. Google's SDKs run this loop for their callers; a REST gateway has to
+run it itself. `internal/proxy/antigravity_long_decode.go` is that loop, ported
+from `open-sse/utils/geminiLongDecode.js` (decolua/9router `109e4816`):
+
+- the same request every hop, only `request.continuationToken` differs, and never
+  the partial output appended to `contents`;
+- every hop's parts joined into one model turn, usage summed as the SDK reports;
+- streaming hides the intermediate `CONTINUATION` so the translator keeps the
+  turn open, drops mid-hop checkpoint tokens (their chunks are already on the
+  wire), and ends a run that stopped early as `MAX_TOKENS` rather than a half
+  turn with no reason;
+- the token never reaches the client.
+
+Reaching it needed two more changes, because the capability was unreachable:
+the output ceiling for a long-decode family is now 1M rather than one hop's 64K,
+and `AntigravitySupportsLongDecode` gates it to the seven Hydrogen ids. A 200k
+request on Hydrogen now goes out with 200000; the same request on 3.8 is still
+clamped to its published 65536.
+
+**Hydrogen pricing.** Flat $1.50 / $7.50 per 1M (cached $0.075, reasoning $7.50,
+cache_creation $1.50), the figures `decolua/9router 109e4816` carries in
+`open-sse/providers/pricing.js`: implicit caching only, so a cache_creation token
+bills as plain input.
+
+**Prompt-rejection recovery needed no port.** Upstream's version of it — re-send a
+refused prompt with its system text moved into the first user turn, and treat the
+bare 429 as request-scoped rather than quota — is what this port shipped in
+v1.0.10 and v1.0.11 (`MoveSystemInstructionToContents` + the bare-refusal gate).
+
+Verification: `go test ./internal/proxy/ -run LongDecode` covers the joined
+non-streaming turn, the streamed turn (both hops' text, no `CONTINUATION`, no
+token), the gate, and the raised ceiling; `go test ./...` is green.
+
+
 ## [v1.0.14] - 2026-12-05
 
 ### fix(antigravity): follow the live Hub version and neutralise the OpenClaw header

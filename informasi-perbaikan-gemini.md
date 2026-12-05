@@ -378,3 +378,45 @@ Tiga PR yang menyentuh jalur kita sudah terpenuhi:
 Dua sisanya (#20888 gerbang semaphore, #20517 ukuran kompaksi) menyentuh mesin
 yang kita bangun berbeda, dan aku belum bisa memastikan ada cacat di sisi kita.
 Tidak diport — memport tanpa reproduksi hanya menambah kode.
+
+---
+
+## 13. Long decode dan pricing Hydrogen — 2026-12-05
+
+### Long decode
+
+Satu request Antigravity mengembalikan paling banyak **64K token output**. Kalau
+masih ada anggaran, kandidat berakhir dengan `finishReason: "CONTINUATION"` plus
+`continuationToken`, dan pemanggil **wajib** mengirim ulang request yang sama
+dengan token itu. SDK Google menjalankan loop ini untuk pemakainya; gateway REST
+harus menjalankannya sendiri.
+
+Aturannya (dari `open-sse/utils/geminiLongDecode.js`, decolua/9router `109e4816`),
+semuanya diterapkan di `internal/proxy/antigravity_long_decode.go`:
+
+- request **sama** setiap hop; hanya `request.continuationToken` yang berbeda;
+- output parsial **tidak pernah** ditambahkan ke `contents`;
+- parts semua hop digabung jadi **satu** turn model, usage dijumlahkan;
+- di jalur streaming, `CONTINUATION` perantara disembunyikan supaya translator
+  tidak menutup turn; checkpoint token di tengah hop dibuang (chunk-nya sudah
+  terkirim); turn yang berhenti sebelum selesai ditutup sebagai `MAX_TOKENS`;
+- token tidak pernah sampai ke client.
+
+Supaya bisa dijangkau, dua hal ikut berubah: plafon output keluarga long-decode
+naik ke **1M** (bukan 64K satu hop), dan `AntigravitySupportsLongDecode` membatasi
+ke tujuh id Hydrogen. Request 200k ke Hydrogen kini keluar dengan 200000; request
+yang sama ke 3.8 tetap dipotong ke 65536 terbitannya.
+
+### Pricing Hydrogen
+
+$1.50 / $7.50 per 1M (cached $0.075, reasoning $7.50, cache_creation $1.50) —
+angka dari `open-sse/providers/pricing.js` (9router `109e4816`). Implicit caching
+saja, jadi token cache_creation ditagih sebagai input biasa.
+
+### Prompt-rejection recovery: ternyata sudah ada
+
+Versi upstream dari mekanisme ini — kirim ulang prompt yang ditolak dengan teks
+sistemnya dipindah ke turn user pertama, dan perlakukan 429 bare sebagai
+request-scoped, bukan kuota — adalah persis yang sudah dikirim port ini di
+v1.0.10/v1.0.11 (`MoveSystemInstructionToContents` + gerbang bare-refusal). Tidak
+ada yang perlu diport.

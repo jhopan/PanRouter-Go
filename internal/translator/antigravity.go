@@ -958,6 +958,11 @@ func hardenAntigravityRequest(geminiBody []byte, sessionID string, labels map[st
 		if published := AntigravityMaxOutputTokens(wireModel); published > 0 {
 			cap = published
 		}
+		// A long-decode family may carry a 1M budget: the backend answers with
+		// CONTINUATION and a token, and the caller joins the hops.
+		if ceiling := antigravityOutputCeiling(wireModel); ceiling > cap {
+			cap = ceiling
+		}
 		if v, ok := gc["maxOutputTokens"].(float64); ok && v > float64(cap) {
 			gc["maxOutputTokens"] = float64(cap)
 			changed = true

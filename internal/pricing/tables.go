@@ -87,6 +87,18 @@ var (
 		"gemini-3.8-flash-low":       {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.15, ReasoningPer1M: 11.25, CacheCreationPer1M: 1.875},
 		"gemini-3.8-flash-medium":    {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.15, ReasoningPer1M: 11.25, CacheCreationPer1M: 1.875},
 		"gemini-4-argon":             {InputPer1M: 2, OutputPer1M: 10, CachedPer1M: 0.1, ReasoningPer1M: 10, CacheCreationPer1M: 0.1875},
+		// Gemini 4 Hydrogen: flat $1.50 / $7.50 across the 1M window (decolua/9router
+		// 109e4816, open-sse/providers/pricing.js). Implicit caching only — 95% off
+		// the input rate, and no explicit cache writes, so a cache_creation token
+		// bills as plain input.
+		"gemini-4-hydrogen":             {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-low":         {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-medium":      {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-high":        {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-xhigh":       {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-sonar":       {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-tiered-high": {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
+		"gemini-4-hydrogen-tiered-xhigh": {InputPer1M: 1.5, OutputPer1M: 7.5, CachedPer1M: 0.075, ReasoningPer1M: 7.5, CacheCreationPer1M: 1.5},
 		"gemini-4-argon-high":        {InputPer1M: 2, OutputPer1M: 10, CachedPer1M: 0.1, ReasoningPer1M: 10, CacheCreationPer1M: 0.1875},
 		"gemini-4-argon-low":         {InputPer1M: 2, OutputPer1M: 10, CachedPer1M: 0.1, ReasoningPer1M: 10, CacheCreationPer1M: 0.1875},
 		"gemini-4-argon-medium":      {InputPer1M: 2, OutputPer1M: 10, CachedPer1M: 0.1, ReasoningPer1M: 10, CacheCreationPer1M: 0.1875},

@@ -113,6 +113,58 @@ var antigravityShippedModels = map[string]antigravityModelWire{
 	"gpt-oss-120b-medium": {"MODEL_OPENAI_GPT_OSS_120B_MEDIUM", 32768, true, antigravityThinkingBudget, "", 8192},
 }
 
+// antigravityLongDecodeModels are the wire ids that answer a max_output_tokens
+// above one hop (64K) with finishReason CONTINUATION plus a continuationToken
+// instead of a truncated turn, so the caller can re-send with that token and
+// join the hops (open-sse/utils/geminiLongDecode.js, decolua/9router 109e4816).
+// A set of its own rather than a column in the table above: every row would
+// have had to carry a flag only seven of them set.
+var antigravityLongDecodeModels = map[string]bool{
+	"gemini-4-hydrogen-low":          true,
+	"gemini-4-hydrogen-medium":       true,
+	"gemini-4-hydrogen-high":         true,
+	"gemini-4-hydrogen-xhigh":        true,
+	"gemini-4-hydrogen-sonar":        true,
+	"gemini-4-hydrogen-tiered-high":  true,
+	"gemini-4-hydrogen-tiered-xhigh": true,
+}
+
+// antigravityLongDecodeHopTokens is what one hop returns at most; a request
+// above it is what makes the backend answer CONTINUATION instead of a
+// truncated turn. antigravityLongDecodeMaxOutput is the 1M a single logical
+// turn may reach by joining hops (16 of them) — the cap only guards against a
+// runaway upstream.
+const (
+	antigravityLongDecodeHopTokens = 65536
+	antigravityLongDecodeMaxOutput = 1048576
+)
+
+// AntigravitySupportsLongDecode reports whether a wire id runs continuation
+// hops.
+func AntigravitySupportsLongDecode(wireModel string) bool {
+	return antigravityLongDecodeModels[wireModel]
+}
+
+// antigravityOutputCeiling is the largest output budget a model may carry. A
+// long-decode family is allowed past one hop, because the backend answers with
+// CONTINUATION plus a token and the caller joins the hops; everything else
+// keeps its published figure, or the shared ceiling when the table has none.
+func antigravityOutputCeiling(wireModel string) int {
+	if AntigravitySupportsLongDecode(wireModel) {
+		return antigravityLongDecodeMaxOutput
+	}
+	if published := AntigravityMaxOutputTokens(wireModel); published > 0 {
+		return published
+	}
+	return 0
+}
+
+// AntigravityWantsLongDecode reports whether a request asks for more output
+// than one hop can return on a family that chains them.
+func AntigravityWantsLongDecode(wireModel string, maxOutputTokens int) bool {
+	return AntigravitySupportsLongDecode(wireModel) && maxOutputTokens > antigravityLongDecodeHopTokens
+}
+
 // antigravityClaudeDefaultBudget is the budget the shipped client sends on a
 // Claude turn: 1024, which is the LOW budget of the shared level→budget table
 // (open-sse/translator/concerns/thinking.js LEVEL_TO_BUDGET.low = 1024).
