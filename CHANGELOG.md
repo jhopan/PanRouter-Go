@@ -1,5 +1,53 @@
 # Changelog
 
+## [v1.0.17] - 2026-12-05
+
+### fix(cloudflare-ai, usage, validate): prune the retired Workers AI catalog, carry token units past a billion, and give the opencode-go probe a session
+
+Three items from the port list, each against a concrete upstream defect.
+
+**cloudflare-ai catalog.** Cloudflare retires Workers AI models on a schedule and
+answers 410 for a retired id, so a row that still declares one is a model the
+picker offers and the provider always refuses. `decolua/9router` `ecb4d49e`
+(#5735) lists what went on 2026-11-20: twelve ids this registry still declared are
+retired or absent from the live catalog (llama-3.2 1B/3B, llama-3.1 8B/70B
+`-fp8-fast`, deepseek-r1-distill-qwen-32b, kimi-k2.6, qwq-32b, SDXL
+lightning/base, dreamshaper-8-lcm, SDv1.5 inpainting/img2img), and seven
+replacements are reachable instead (llama-4-scout, deepseek-v4.1-flash-1017,
+gemma-4-26b, glm-5.3, gpt-oss-120b/20b, qwen3.8-27b). The registry and the
+dashboard catalogue both move, and the free-tier list drops the four entries that
+named a retired id. Two tests pin it: retired ids out, replacements in, and every
+cloudflare-ai free entry naming a declared model.
+
+**Token units past a billion.** `fmtTokens` scaled everything above 1e6 into "M",
+so a count past 1e9 printed seven characters — "999.95M" became "1000.0M", a
+trillion became "1000.0B" — which overflows a chart axis and clips the leading
+digit (`decolua/9router` `6e3c16a1`, #5670). It now takes the largest unit that
+fits, keeps T for a trillion, and carries a rounded-up label into the next unit.
+
+**opencode-go validation.** The Go lane answers `400 missing_session_id` when the
+probe carries no session header, and a probe that accepted any status other than
+401/403 then called every key working — wrong ones included (`decolua/9router`
+`bf5c4192`). This port had no opencode-go case at all, so adding it needed the
+case, not just the header: the probe now posts to the Go lane with
+`x-opencode-session` derived from a SHA-256 of the key (the raw key is never
+stored or logged), and treats any non-200 as a verdict about the key.
+
+**Not ported: the kiro `/responses` fallback.** `decolua/9router` `0957919c` gives
+accounts in Kiro's `create_response_api` experiment a second lane when
+`generateAssistantResponse` answers 429 `USER_REQUEST_RATE_EXCEEDED` with quota
+left. That is a 381-line module (conversationState → CreateResponse payload, URL
+and header builders, an SSE transform for text/reasoning/tool calls/usage, a
+region guard) plus an env switch and a retry. It cannot be exercised here: no
+account in this deployment is enrolled in that experiment, so shipping it would be
+500 lines of unverified code on the strength of a commit message. It stays open,
+and the reason is written down rather than the code half-built.
+
+Verification: `go test ./...` green, `go vet ./...` clean, `bun test
+src/lib/compactNumber.test.ts src/lib/models.test.ts` green, and the Svelte
+ratchet unchanged.
+
+
 ## [v1.0.16] - 2026-12-05
 
 ### fix(antigravity): neutralise the Hermes help block and its documentation link

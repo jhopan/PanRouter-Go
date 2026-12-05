@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
@@ -473,6 +474,8 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 		return validateXiaomiTokenplan(ctx, apiKey, psd)
 	case "grok-web":
 		return validateGrokWeb(ctx, apiKey)
+	case "opencode-go":
+		return validateOpencodeGo(ctx, apiKey, psd)
 	case "uc-web":
 		valid, message := media.ValidateUcWebCookie(ctx, apiKey)
 		return validateOutcome{valid: valid, supported: true, message: message}
@@ -1060,6 +1063,44 @@ func validateModelsURL(baseURL string) string {
 
 // validateDefaultModel is upstream's getDefaultModel: the provider's first
 // registry model, used as the probe payload model.
+// validateOpencodeGo probes the Go lane. It has to present a session id: without
+// one the lane answers 400 missing_session_id, and a probe that accepted any
+// status other than 401/403 then called every key working, including wrong ones
+// (decolua/9router bf5c4192). The id is derived from the key so a probe repeats
+// one session, and the raw key is neither stored nor logged.
+func validateOpencodeGo(ctx context.Context, apiKey string, psd map[string]any) validateOutcome {
+	model := validateDefaultModel("opencode-go")
+	if psd != nil {
+		if m, ok := psd["defaultModel"].(string); ok && strings.TrimSpace(m) != "" {
+			model = strings.TrimSpace(m)
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"model":      model,
+		"messages":   []map[string]string{{"role": "user", "content": probeMessageContent}},
+		"stream":     true,
+		"max_tokens": 1,
+	})
+	sum := sha256.Sum256([]byte(apiKey))
+	headers := map[string]string{
+		"Content-Type":       "application/json",
+		"Authorization":      "Bearer " + apiKey,
+		"x-opencode-session": "validate-" + hex.EncodeToString(sum[:8]),
+	}
+	status, body, err := validateProbeDo(ctx, http.MethodPost,
+		"https://opencode.ai/inference/go/openai/v1/chat/completions", headers, payload)
+	if err != nil {
+		return validateOutcome{supported: true, message: err.Error()}
+	}
+	if status == http.StatusOK {
+		return validateOutcome{valid: true, supported: true}
+	}
+	// Anything else is a verdict on the key: a 400 here means the session header
+	// did not satisfy the lane, which is a probe defect worth seeing, not a pass.
+	return validateOutcome{supported: true,
+		message: probeProviderErrorMessage(body, fmt.Sprintf("OpenCode Go API error (%d)", status))}
+}
+
 func validateDefaultModel(provider string) string {
 	if models := providers.GetProviderModels(provider); len(models) > 0 {
 		return models[0]

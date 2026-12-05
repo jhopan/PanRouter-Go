@@ -55,6 +55,13 @@ describe('fmtTokens', () => {
     expect(fmtTokens(1500)).toBe('1.5K')
     expect(fmtTokens(2_400_000)).toBe('2.4M')
     expect(fmtTokens(3_100_000_000)).toBe('3.1B')
+    // A trillion keeps its own unit instead of reading as "1000.0B", and a count
+    // that rounds up carries into the next unit rather than printing 1000.0 of
+    // the smaller one (decolua/9router 6e3c16a1, #5670).
+    expect(fmtTokens(1_400_000_000_000)).toBe('1.4T')
+    expect(fmtTokens(999_950_000)).toBe('1.0B')
+    expect(fmtTokens(999_949_999)).toBe('999.9M')
+    expect(fmtTokens(999_950)).toBe('1.0M')
   })
 
   it('leaves sub-thousand values unabbreviated', () => {

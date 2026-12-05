@@ -40,8 +40,27 @@ export function fmtTokens(n?: number, locale = 'en', force = false): string {
     if (v >= 1e4) return `${(v / 1e4).toFixed(1)}万`;
     return v.toLocaleString();
   }
-  if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
-  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
-  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  // The largest unit that fits, with a rounded-up label carried into the next
+  // unit. Without the carry a count just under a boundary printed seven
+  // characters ("999.95M" -> "1000.0M", "1e12" -> "1000.0B"), which overflows a
+  // chart axis and clips the leading digit (decolua/9router 6e3c16a1, #5670).
+  for (let i = 0; i < TOKEN_UNITS.length; i++) {
+    const [scale, suffix] = TOKEN_UNITS[i];
+    if (v < scale) continue;
+    const scaled = v / scale;
+    if (scaled >= 999.95 && i > 0) {
+      const [nextScale, nextSuffix] = TOKEN_UNITS[i - 1];
+      return `${(v / nextScale).toFixed(1)}${nextSuffix}`;
+    }
+    return `${scaled.toFixed(1)}${suffix}`;
+  }
   return v.toLocaleString();
 }
+
+// Token units, largest first: T exists so a trillion stops reading as "1000.0B".
+const TOKEN_UNITS: [number, string][] = [
+  [1e12, 'T'],
+  [1e9, 'B'],
+  [1e6, 'M'],
+  [1e3, 'K'],
+];

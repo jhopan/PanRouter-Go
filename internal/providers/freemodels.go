@@ -129,14 +129,9 @@ var freeModelCatalog = []freeBudget{
 	{"gemini", "gemini-3.1-flash-lite", regimeRecurringDaily, ""},
 
 	// Cloudflare Workers AI (free allocation per day).
-	{"cloudflare-ai", "@cf/mistral/mistral-7b-instruct-v0.2-lora", regimeRecurringDaily, ""},
 	{"cloudflare-ai", "@cf/qwen/qwen2.5-coder-32b-instruct", regimeRecurringDaily, ""},
-	{"cloudflare-ai", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", regimeRecurringDaily, ""},
 	{"cloudflare-ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", regimeRecurringDaily, ""},
-	{"cloudflare-ai", "@cf/meta/llama-3.2-3b-instruct", regimeRecurringDaily, ""},
-	{"cloudflare-ai", "@cf/qwen/qwq-32b", regimeRecurringDaily, ""},
 	{"cloudflare-ai", "@cf/zai-org/glm-4.7-flash", regimeRecurringDaily, ""},
-	{"cloudflare-ai", "@cf/moonshotai/kimi-k2.6", regimeRecurringDaily, ""},
 	{"cloudflare-ai", "@cf/google/gemma-4-26b-a4b-it", regimeRecurringDaily, ""},
 
 	// NVIDIA NIM (developer-program free access).
