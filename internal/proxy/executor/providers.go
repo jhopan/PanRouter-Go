@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -297,15 +298,186 @@ func ForwardKiro(w http.ResponseWriter, req *Request) error {
 		return err
 	}
 
+	// KIRO_CREATE_RESPONSE=always answers every turn on the CreateResponse lane;
+	// off disables the fallback; auto (the default) uses it only for the 429 that
+	// lane exists for.
+	mode := proxy.KiroCreateResponseMode(os.Getenv("KIRO_CREATE_RESPONSE"))
+	if mode == "always" {
+		if err := forwardKiroCreateResponse(w, req, body); err == nil {
+			return nil
+		} else if !req.IsStream {
+			log.Warn("executor", "kiro create response declined, using the generate lane", "error", err)
+		}
+	}
+
 	resp, err := proxy.ForwardKiro(ctx, req.Client, req.Config, req.APIKey, body, req.IsStream, req.ConnData)
 	if err != nil {
+		// The transport reports a non-retryable answer as an error, so the
+		// enrolled-account 429 arrives here rather than as a response.
+		if mode != "off" && kiroErrorIsRateExceeded(err) {
+			log.Warn("executor", "kiro rate-limited on the generate lane, retrying on CreateResponse")
+			if laneErr := forwardKiroCreateResponse(w, req, body); laneErr == nil {
+				return nil
+			} else {
+				log.Warn("executor", "kiro create response fallback declined", "error", laneErr)
+			}
+		}
 		return fmt.Errorf("ForwardKiro: %w", err)
 	}
 	defer resp.Body.Close()
+
+	// Accounts enrolled in Kiro's create_response_api experiment answer
+	// 429 USER_REQUEST_RATE_EXCEEDED on the generate path while their monthly
+	// quota is intact, because AWS throttles that path when it carries the main
+	// inference route (decolua/9router 0957919c). The same turn answers on
+	// /v1/responses, so that 429 is retried there once before it is reported.
+	if mode != "off" && resp.StatusCode == http.StatusTooManyRequests {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body = io.NopCloser(bytes.NewReader(errBody))
+		if proxy.KiroCreateResponseRateExceeded(errBody) {
+			log.Warn("executor", "kiro rate-limited on the generate lane, retrying on CreateResponse")
+			if laneErr := forwardKiroCreateResponse(w, req, body); laneErr == nil {
+				return nil
+			} else {
+				log.Warn("executor", "kiro create response fallback declined", "error", laneErr)
+			}
+		}
+	}
+
 	if req.IsStream {
 		return handleKiroStream(w, req, resp.Body)
 	}
 	return handleKiroNonStream(w, req, resp.Body)
+}
+
+// kiroErrorIsRateExceeded reports whether a transport error carries the enrolled
+// account's 429. The body is what distinguishes it: an ordinary quota answer must
+// never be replayed on the second lane.
+func kiroErrorIsRateExceeded(err error) bool {
+	var upstream *proxy.UpstreamError
+	if !errors.As(err, &upstream) {
+		return false
+	}
+	if upstream.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	return proxy.KiroCreateResponseRateExceeded(upstream.Body)
+}
+
+// forwardKiroCreateResponse answers one turn on the CreateResponse lane: the same
+// conversation, a different body and a different event vocabulary. The lane's own
+// 429 gets one 1500ms retry, which is what the reference does.
+func forwardKiroCreateResponse(w http.ResponseWriter, req *Request, kiroBody []byte) error {
+	ctx := req.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	psd := req.ConnData
+	region, _ := psd["region"].(string)
+	authMethod, _ := psd["authMethod"].(string)
+	rawArn, _ := psd["profileArn"].(string)
+	arn := providers.KiroEffectiveProfileARN(authMethod, strings.TrimSpace(rawArn))
+
+	for attempt := 0; ; attempt++ {
+		payload, err := proxy.KiroCreateResponseBody(kiroBody, req.ModelName)
+		if err != nil {
+			return err
+		}
+		headers := proxy.KiroCreateResponseHeaders(psd, req.APIKey, arn)
+		// SendOnce, not DoRequest: the lane's own 429 is handled here (one 1500ms
+		// retry), and the transport's transient replay would spend it blind.
+		resp, err := proxy.SendOnce(ctx, req.Client, http.MethodPost, proxy.KiroCreateResponseURL(region), headers, payload)
+		if err != nil {
+			return fmt.Errorf("kiro create response: %w", err)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			resp.Body.Close()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(1500 * time.Millisecond):
+			}
+			continue
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+			return &proxy.UpstreamError{StatusCode: resp.StatusCode, Body: body}
+		}
+		if req.IsStream {
+			return streamKiroCreateResponse(w, req, proxy.KiroCreateResponseStream(resp.Body, req.ModelName))
+		}
+		raw, _ := io.ReadAll(proxy.KiroCreateResponseStream(resp.Body, req.ModelName))
+		out, ok := sseToOpenAIJSON(raw)
+		if !ok {
+			return fmt.Errorf("kiro create response: the lane returned no usable completion")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, err = w.Write(out)
+		return err
+	}
+}
+
+// streamKiroCreateResponse writes the lane's already-OpenAI chunks to the client,
+// through the Claude adapter when the client asked in that dialect — the same two
+// branches handleKiroStream uses for its own frames.
+func streamKiroCreateResponse(w http.ResponseWriter, req *Request, upstream io.Reader) error {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	claudeStream := req.ClaudeClient || req.TranslateResp
+	sessionKey := translator.NewSessionKey("kiro-create-response")
+	if claudeStream {
+		defer translator.ClearStreamState(sessionKey)
+	}
+	scanner := bufio.NewScanner(upstream)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			if claudeStream {
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			} else {
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			continue
+		}
+		if claudeStream {
+			encoded, err := json.Marshal(chunk)
+			if err != nil {
+				continue
+			}
+			out, err := translator.TranslateOpenAIToClaudeStreamSession(sessionKey, encoded)
+			if err != nil || len(out) == 0 {
+				continue
+			}
+			_, _ = w.Write(out)
+		} else if err := writeSSE(w, chunk); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	return nil
 }
 
 // kiroUpstreamBody translates an OpenAI chat body into the Kiro envelope,

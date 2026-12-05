@@ -1,5 +1,62 @@
 # Changelog
 
+## [v1.0.18] - 2026-12-05
+
+### feat(kiro): answer the enrolled-account 429 on the CreateResponse lane
+
+Kiro accounts in the `create_response_api` experiment get
+`429 USER_REQUEST_RATE_EXCEEDED` on `/generateAssistantResponse` while their
+monthly quota is intact, because AWS throttles that path when it carries the main
+inference route. The same turn answers on `POST runtime.<region>.kiro.dev/v1/responses`,
+which speaks a different body and a different event vocabulary. Port of
+`open-sse/utils/kiroCreateResponse.js` (decolua/9router `0957919c`).
+
+`internal/proxy/kiro_create_response.go` holds the lane:
+
+- **URL** with the guard the lane exists with: the region is spliced into the
+  hostname that receives the bearer token, so only a region the runtime host
+  serves reaches it. The guard reuses `kiroServiceRegions["runtime"]` — the table
+  the endpoint builder already trusts — instead of a second copy of the list; the
+  template is a var, the same seam `antigravityDashboardBaseURL` uses, so a test
+  can point the lane at a local server.
+- **Headers** of this surface: the origin marker, the CodeWhisperer opt-out, the
+  ACP user agent, the attempt hint, the profile and the TokenType — which are not
+  the Amazon surfaces' headers.
+- **Body**: `conversationState` becomes Responses `input` — tool results as
+  `function_call_output`, images as `input_image` data URLs, assistant turns and
+  their `toolUses` as `function_call`, the current message's tool specifications,
+  the thinking configuration, `kiro:agent_mode`/`kiro:conversation_id` metadata
+  and the profile ARN.
+- **Stream**: the lane's events (`response.output_text.delta`,
+  `response.reasoning*.delta`, the function-call item events,
+  `response.completed`/`response.incomplete`) become the OpenAI chunks this
+  gateway already emits, with the lane's own finish-reason table, its usage
+  conversion, and exactly one `[DONE]`.
+
+Wiring: `KIRO_CREATE_RESPONSE=auto|always|off` (default auto). `always` answers
+every turn on the lane; `auto` uses it only for that 429, detected through the
+transport error because a non-retryable answer arrives as one, and requires the
+body to name the code — an ordinary monthly-quota 429 is never replayed. The lane
+call uses `SendOnce`, so the transport's transient replay cannot spend the lane's
+own single 1500ms retry. A Claude client gets the chunks through the same adapter
+the generate lane uses, and a non-stream client gets one JSON completion from the
+existing SSE-to-JSON converter.
+
+Verification: `go test ./internal/proxy/` and
+`go test ./internal/proxy/executor/ -run CreateResponse` cover the region guard,
+the body conversion, the stream mapping (role once, one `[DONE]`, usage summed)
+and the two fallback decisions — the enrolled 429 reaches the lane and the client
+gets its answer for both stream and non-stream clients, while a
+`MONTHLY_REQUEST_COUNT` 429 leaves the lane untouched.
+
+**What is not verified:** no account in this deployment is enrolled in that
+experiment (six live turns answered 200), so the lane has never received a real
+`/v1/responses` answer. Its event vocabulary comes from the reference
+implementation, and the tests assert exactly that vocabulary. The first enrolled
+account that hits the 429 is what confirms it end to end; until then the switch is
+`auto`, so the working path is unchanged.
+
+
 ## [v1.0.17] - 2026-12-05
 
 ### fix(cloudflare-ai, usage, validate): prune the retired Workers AI catalog, carry token units past a billion, and give the opencode-go probe a session
