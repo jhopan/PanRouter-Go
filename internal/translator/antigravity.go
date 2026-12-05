@@ -708,12 +708,54 @@ func antigravityToFloat(v any) (float64, bool) {
 // The "(level)" suffix never reaches the wire: Cloud Code 404s suffixed ids.
 func AntigravityTieredModel(model string, clientBody []byte) string {
 	base := stripParenthesisedSuffix(strings.ToLower(strings.TrimSpace(model)))
+	// xhigh has its own backend id for the families that publish one (Gemini 4
+	// Hydrogen today). The level table folds xhigh onto high, so the raw tier is
+	// resolved here: the id carries the tier, and the wire level stays HIGH.
+	if antigravityClientAskedXHigh(model, clientBody) {
+		if resolved, ok := antigravityUpstreamModelIDs[base+"-xhigh"]; ok {
+			return stripParenthesisedSuffix(resolved)
+		}
+	}
 	if tier := AntigravityEffortTier(model, clientBody); tier != "" {
 		if resolved, ok := antigravityUpstreamModelIDs[base+"-"+tier]; ok {
 			return stripParenthesisedSuffix(resolved)
 		}
 	}
 	return AntigravityUpstreamModel(model)
+}
+
+// antigravityClientAskedXHigh reports whether the client asked for the top,
+// xhigh tier — through the id's own suffix, its "(xhigh)" notation, or the
+// body's effort field. Only a family that publishes an -xhigh backend id acts
+// on it; everyone else keeps the folded HIGH level.
+func antigravityClientAskedXHigh(model string, body []byte) bool {
+	base := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasSuffix(base, "-xhigh") {
+		return true
+	}
+	if idx := strings.Index(base, "("); idx != -1 && strings.HasSuffix(base, ")") {
+		if strings.TrimSpace(base[idx+1:len(base)-1]) == "xhigh" {
+			return true
+		}
+	}
+	if len(body) == 0 {
+		return false
+	}
+	var probe map[string]any
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return false
+	}
+	if s, ok := probe["reasoning_effort"].(string); ok && strings.EqualFold(strings.TrimSpace(s), "xhigh") {
+		return true
+	}
+	for _, key := range []string{"output_config", "reasoning"} {
+		if m, ok := probe[key].(map[string]any); ok {
+			if s, ok := m["effort"].(string); ok && strings.EqualFold(strings.TrimSpace(s), "xhigh") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // antigravityTierFromID reads the effort a catalog id names, if any. The

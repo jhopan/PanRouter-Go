@@ -97,6 +97,18 @@ var antigravityShippedModels = map[string]antigravityModelWire{
 	// The Claude family speaks the budget dialect on this lane.
 	"claude-sonnet-4-6":        {"MODEL_PLACEHOLDER_M35", 64000, true, antigravityThinkingBudget, "", antigravityClaudeDefaultBudget},
 	"claude-opus-4-6-thinking": {"MODEL_PLACEHOLDER_M26", 64000, true, antigravityThinkingBudget, "", antigravityClaudeDefaultBudget},
+	// Gemini 4 Hydrogen: the live catalog of 2026-12-04 serves one backend id
+	// per tier, and the family speaks the level dialect. No enum is published
+	// for it in the capture this table comes from, so the labels bag omits
+	// model_enum rather than inventing one; MaxOutput 0 leaves the shared
+	// ceiling in place. Levels verified live: XHIGH and HIGH both answer 200.
+	"gemini-4-hydrogen-low":          {"", 0, true, antigravityThinkingLevel, "low", 0},
+	"gemini-4-hydrogen-medium":       {"", 0, true, antigravityThinkingLevel, "medium", 0},
+	"gemini-4-hydrogen-high":         {"", 0, true, antigravityThinkingLevel, "high", 0},
+	"gemini-4-hydrogen-xhigh":        {"", 0, true, antigravityThinkingLevel, "high", 0},
+	"gemini-4-hydrogen-sonar":        {"", 0, true, antigravityThinkingLevel, "high", 0},
+	"gemini-4-hydrogen-tiered-high":  {"", 0, true, antigravityThinkingLevel, "high", 0},
+	"gemini-4-hydrogen-tiered-xhigh": {"", 0, true, antigravityThinkingLevel, "high", 0},
 	// gpt-oss speaks the budget dialect too, with a larger budget.
 	"gpt-oss-120b-medium": {"MODEL_OPENAI_GPT_OSS_120B_MEDIUM", 32768, true, antigravityThinkingBudget, "", 8192},
 }

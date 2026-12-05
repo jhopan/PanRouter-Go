@@ -1,5 +1,44 @@
 # Changelog
 
+## [v1.0.13] - 2026-12-05
+
+### fix(antigravity): give Gemini 4 Hydrogen its thinking config and reach its xhigh tier
+
+Two gaps the catalogue shift exposed, both measured against the live backend.
+
+**Hydrogen had no thinking config at all.** The shipped-model table is a capture
+of Hub 2.32.1 and never carried a Gemini 4 row, so a Hydrogen turn went out with
+no `thinkingConfig` — the tier its catalogue id encodes could not take effect.
+The seven ids the catalogue serves now have rows in the level dialect, verified
+live: `thinkingLevel` XHIGH and HIGH both answer 200 for
+`gemini-4-hydrogen-high`. `MaxOutput` stays 0 so the shared ceiling applies;
+inventing a published output figure for a family this table never captured would
+be a guess, and no `model_enum` is published for it either, so the labels bag
+omits one rather than inventing it.
+
+**The xhigh tier was unreachable.** The level table folds `xhigh` onto `high`,
+which is right for the families that have no xhigh backend id — but Hydrogen
+publishes `gemini-4-hydrogen-xhigh`. Tier resolution now checks the raw tier
+first: when the client asks for xhigh and the family has an `-xhigh` row, the id
+carries it, and the wire level stays HIGH. A family without such a row keeps the
+fold, so `gemini-3.8-flash` + xhigh still lands on the one tiered id.
+
+Both are pinned by tests: the seven Hydrogen rows must report the level dialect
+and the shared output ceiling, and the tier table covers xhigh through the id
+suffix, `reasoning_effort` and `output_config.effort`.
+
+Not ported, with the reason: upstream now defaults the bare Carbon/Argon/Hydrogen
+ids to their **high** tier (9router 767d7aeb) and exposes `low/medium/high/max`
+for Antigravity Claude 5.5. PanRouter — this repository's behaviour reference —
+carries no bare Gemini 4 row at all, so the default is not settled by the
+reference; changing what a bare id resolves to on one sibling's convention is a
+behaviour change nobody asked for. Claude 5.5 is listed `-disabled` upstream and
+answers 404, so its tiers are dead rows either way.
+
+Verification: `go test ./...` passes, `go vet ./...` clean, and the level probes
+above answered 200 on the live lane.
+
+
 ## [v1.0.12] - 2026-12-04
 
 ### fix(antigravity): route the 3.8 family onto its one tiered id and add Gemini 4 Hydrogen

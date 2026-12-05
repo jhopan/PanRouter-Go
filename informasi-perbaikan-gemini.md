@@ -287,3 +287,40 @@ curl -s -X POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvaila
 
 Katalog ini berubah tanpa pemberitahuan. Kalau sebuah model tiba-tiba gagal,
 **jalankan perintah di atas lebih dulu** sebelum menuduh kuota atau fingerprint.
+
+---
+
+## 11. Hydrogen: thinking config dan tier xhigh — 2026-12-05
+
+Dua celah yang baru terlihat setelah katalog bergeser.
+
+**Hydrogen tidak punya thinking config sama sekali.** Tabel model yang dikirim
+(`antigravityShippedModels`) adalah capture Hub 2.32.1 dan tidak pernah memuat
+baris Gemini 4. Akibatnya turn Hydrogen keluar **tanpa `thinkingConfig`**, jadi
+tier yang dikodekan id-nya tidak bisa berpengaruh. Tujuh id Hydrogen sekarang
+punya barisnya di dialek level. Diukur live:
+
+```text
+gemini-4-hydrogen-high + thinkingLevel XHIGH  -> 200
+gemini-4-hydrogen-high + thinkingLevel HIGH   -> 200
+gemini-3.8-flash-tiered + HIGH                -> 200
+```
+
+`MaxOutput` sengaja 0 supaya plafon bersama yang berlaku: tabel ini tidak pernah
+mencapture angka output Hydrogen, dan mengarang angka adalah tebakan. `model_enum`
+juga tidak diterbitkan untuknya, jadi labels bag mengosongkannya — bukan mengarang.
+
+**Tier `xhigh` tidak terjangkau.** Tabel level melipat `xhigh` ke `high`. Itu
+benar untuk keluarga yang tidak punya id xhigh, tetapi Hydrogen menerbitkan
+`gemini-4-hydrogen-xhigh`. Resolusi tier kini memeriksa tier mentah lebih dulu:
+kalau klien meminta xhigh dan keluarga punya baris `-xhigh`, id-nya yang membawa
+tier itu, dan level di wire tetap HIGH. Keluarga tanpa baris itu tetap dilipat —
+`gemini-3.8-flash` + xhigh tetap mendarat di satu id tiered.
+
+**Yang sengaja tidak diport.** Upstream (9router `767d7aeb`) mengubah default id
+bare Carbon/Argon/Hydrogen menjadi tier **high**, dan membuka `low/medium/high/max`
+untuk Antigravity Claude 5.5. PanRouter — referensi perilaku repo ini — tidak
+punya baris bare Gemini 4 sama sekali, jadi default itu tidak ditetapkan oleh
+referensi; mengubahnya hanya atas konvensi repo sebelah adalah perubahan perilaku
+yang tidak diminta. Claude 5.5 di katalog muncul sebagai `-disabled` dan menjawab
+404, jadi tier-nya baris mati.
