@@ -324,3 +324,57 @@ punya baris bare Gemini 4 sama sekali, jadi default itu tidak ditetapkan oleh
 referensi; mengubahnya hanya atas konvensi repo sebelah adalah perubahan perilaku
 yang tidak diminta. Claude 5.5 di katalog muncul sebagai `-disabled` dan menjawab
 404, jadi tier-nya baris mati.
+
+---
+
+## 12. Port dari tiga repo — 2026-12-05
+
+### 9router: identitas Hub dan baris OpenClaw
+
+**Versi Hub dinaikkan ke 2.33.0.** Diukur lebih dulu di lane nyata dengan satu
+model dan hanya User-Agent yang berubah:
+
+```text
+2.32.2 + label kita        -> 200
+2.33.0 + label kita        -> 200
+2.33.0 + label 2.32.1      -> 200
+2.32.2 tanpa label         -> 200
+```
+
+Jadi versi **tidak** dicross-check dengan label. Label `cl` tetap milik capture
+repo ini (`1022991777`) karena tidak ada capture 2.33.0 di sini, dan mengarang
+nomor build adalah tebakan yang lalu menjadi fingerprint.
+
+Yang **tidak** diport dari commit yang sama: bentuk UA `antigravity/hub/2.33.0
+darwin/arm64`. PanRouter menyebut sufiks `darwin/arm64` itu fabrikasi — "the old
+macOS-style suffix was fabricated and never sent by a real client" — dan bentuk
+yang benar adalah deskriptor dalam tanda kurung yang kita pakai.
+
+**Baris OpenClaw ditambahkan.** `You are a personal assistant running inside
+OpenClaw.` → `You are a personal assistant.` Satu kelas dengan baris Hermes:
+kalimat identitas itu sendiri membuat backend menjawab 429 palsu padahal kuota
+ada (9router `c779db2b`).
+
+### 9router-go: tidak ada yang diport
+
+30 commit terakhirnya berupa `refactor(...)` — memecah berkas, tanpa perubahan
+perilaku. Satu-satunya commit perilaku, `perf(access): read a key's allowlist
+once per request instead of once per model`, memperbaiki bentuk yang **tidak ada
+di sini**: loader allowlist kita (`effectiveAllowedModels` →
+`GetAllowedModels`) dipanggil sekali per request, dengan empat call site dan
+tidak satu pun di dalam loop. Memport-nya berarti menambah kode untuk masalah
+yang tidak kita miliki.
+
+### OmniRoute: tidak ada yang diport
+
+Tiga PR yang menyentuh jalur kita sudah terpenuhi:
+
+| PR | isi | keadaan di sini |
+|---|---|---|
+| #20857 | klasifikasi `gemini-4-neon/hydrogen` masuk keluarga Gemini | sudah: regex `gemini\|palm\|gemma\|imagen` menangkapnya; bug mereka (`startsWith("gemini-4") → argon`) tidak ada |
+| #20979 | turn tool-result berakhir pada `functionResponse` | sudah: `moveFunctionResponsesLast` dipanggil di **kedua** cabang grouping, bukan hanya yang digabung |
+| #21051 | 413 langsung untuk body melebihi batas | sudah: `internal/middleware/max_body.go` |
+
+Dua sisanya (#20888 gerbang semaphore, #20517 ukuran kompaksi) menyentuh mesin
+yang kita bangun berbeda, dan aku belum bisa memastikan ada cacat di sisi kita.
+Tidak diport — memport tanpa reproduksi hanya menambah kode.

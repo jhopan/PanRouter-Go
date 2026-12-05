@@ -1,5 +1,55 @@
 # Changelog
 
+## [v1.0.14] - 2026-12-05
+
+### fix(antigravity): follow the live Hub version and neutralise the OpenClaw header
+
+Two items from `decolua/9router`, both measured before changing anything.
+
+**Hub version 2.32.2 → 2.33.0**, which is what the live manifest carries
+(9router `05fa58b8` read it from there). Measured first, one model, only the
+User-Agent varying:
+
+```text
+2.32.2 + our label       200
+2.33.0 + our label       200
+2.33.0 + 2.32.1's label  200
+2.32.2 without label     200
+```
+
+So the version is not cross-checked against the `cl` label. The label stays the
+one this repository captured (`1022991777`): there is no 2.33.0 capture here, and
+inventing a build number is the kind of guess that becomes a fingerprint.
+
+Not ported from the same commit: the `antigravity/hub/2.33.0 darwin/arm64` UA
+shape. PanRouter records that suffix as fabricated — "the old macOS-style suffix
+was fabricated and never sent by a real client" — and the parenthesised
+descriptor this port sends is the captured one.
+
+**The OpenClaw identity sentence is neutralised**: `You are a personal assistant
+running inside OpenClaw.` → `You are a personal assistant.` It is the same class
+as the Hermes rows — upstream added it because that sentence alone made the
+backend answer a fake 429 while quota remained (9router `c779db2b`).
+
+Reviewed and deliberately not ported, with the evidence:
+
+- **9router-go**: its last thirty commits are file splits with no behaviour
+  change, and its one behavioural commit (`perf(access)`: read a key's allowlist
+  once per request instead of once per model) fixes a shape this port does not
+  have — our allowlist loader is called once per request from four call sites,
+  none inside a loop.
+- **OmniRoute**: #20857 (Gemini 4 Hydrogen/Neon in the Gemini quota family) is
+  already satisfied by our family regex, and their bug (a `startsWith("gemini-4")`
+  branch sending Argon models to the Argon bucket) does not exist here; #20979
+  (a tool-result turn must end on a `functionResponse`) is already satisfied
+  because `moveFunctionResponsesLast` runs in both grouping branches, not only
+  the merged one; #21051 (an immediate 413 for an oversized body) is
+  `internal/middleware/max_body.go`. #20888 and #20517 touch machinery built
+  differently here and no defect could be shown.
+
+Verification: `go test ./...` 73 packages ok; `go vet ./...` clean.
+
+
 ## [v1.0.13] - 2026-12-05
 
 ### fix(antigravity): give Gemini 4 Hydrogen its thinking config and reach its xhigh tier

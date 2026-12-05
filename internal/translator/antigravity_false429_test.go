@@ -88,6 +88,12 @@ func TestStripCompetitivePrompts_HermesLinesThatTriggerFalse429(t *testing.T) {
 			want: "their message arrives while you work",
 		},
 		{
+			name: "openclaw identity sentence",
+			line: "You are a personal assistant running inside OpenClaw.",
+			gone: "inside OpenClaw",
+			want: "You are a personal assistant.",
+		},
+		{
 			name: "blocker honesty sentence",
 			line: "Reporting a blocker honestly is always better than inventing a result.",
 			gone: "inventing a result",

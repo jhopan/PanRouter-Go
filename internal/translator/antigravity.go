@@ -249,6 +249,11 @@ var (
 	// during the 2026-11-20 bisect: eleven other Hermes lines answered 200 as
 	// the only system text, this one refused every account in the pool.
 	hermesBlockerLine = regexp.MustCompile(`(?i)Reporting a blocker honestly is always better than inventing a result\.`)
+	// openClawIdentitySentence is OpenClaw's own opening line. Upstream added the
+	// row because the sentence alone made the backend answer a fake 429 while
+	// the account had quota (decolua/9router c779db2b, "rewrite OpenClaw prompt
+	// header"): it is the same class as the Hermes rows above.
+	openClawIdentitySentence = regexp.MustCompile(`(?i)You are a personal assistant running inside OpenClaw\.`)
 	// hermesIdentityParagraph matches the identity paragraph Hermes opens its cached
 	// system prompt with — SOUL.md, or the built-in fallback in
 	// agent/prompt_builder.py when that file is absent.
@@ -346,6 +351,7 @@ func rewriteBrandingText(text string, isSystemInstruction bool) string {
 		text = hermesArtifactLine.ReplaceAllString(text, "When the user asks you to build, run or check something, deliver a working result backed by real tool output.")
 		text = hermesSteeringLine.ReplaceAllString(text, "The user can steer you mid-turn: their message arrives while you work.")
 		text = hermesBlockerLine.ReplaceAllString(text, "It is always better to report a blocker honestly than to make up a result.")
+		text = openClawIdentitySentence.ReplaceAllString(text, "You are a personal assistant.")
 		// Only the system instruction carries the caller's client identity, and
 		// only that text is what the backend fingerprints. A user message that
 		// quotes the phrase is the user's own content and stays untouched.

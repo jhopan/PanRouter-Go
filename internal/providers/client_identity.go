@@ -43,7 +43,7 @@ const (
 	// GrokCLIPagerIdentifier is the identifier the probe and OAuth paths send.
 	GrokCLIPagerIdentifier = "grok-pager"
 
-// Antigravity identity. ONE captured value, not an assembly of guesses:
+	// Antigravity identity. ONE captured value, not an assembly of guesses:
 	//
 	//   antigravity/hub/2.32.2 (aidev_client; os_type=<host>; arch=<host>; cl=1022991777)
 	//
@@ -70,7 +70,14 @@ const (
 	// describe the same lane, so the parity value is the default and
 	// ANTIGRAVITY_IDENTITY=cli restores the previous string without a rebuild
 	// (see AntigravityUserAgent).
-	AntigravityHubVersion  = "2.32.2"
+	// Measured 2026-12-05 on the live lane: 2.32.2 and 2.33.0 both answer 200
+	// for a Hydrogen turn, and the version pair also answers 200 with the
+	// previous capture's cl label — so the version is not cross-checked against
+	// the label. The value follows the live manifest (decolua/9router 05fa58b8
+	// read 2.33.0 from it), while the label stays the one this repository
+	// captured, because no 2.33.0 capture exists here and inventing a build
+	// number is the kind of guess that becomes a fingerprint.
+	AntigravityHubVersion  = "2.33.0"
 	AntigravityClientLabel = "1022991777"
 	// AntigravityIDEVersion is the value the X-Client-Version headers carry. It
 	// tracks the Hub version: one client identity across every Antigravity call.
