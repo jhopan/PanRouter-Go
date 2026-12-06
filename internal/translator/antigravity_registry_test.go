@@ -56,13 +56,15 @@ var antigravityRegistryRows = []antigravityRegistryRow{
 		id: "gemini-3.1-pro-low", window: 1048576, output: 65536, wantWireModel: "gemini-3.1-pro-low",
 		deviation: "upstream's *gemini-3*pro* pattern declares maxOutput 65535 (one token below the 2^16 the whole Gemini 3 family uses); this port publishes 65536 for every Gemini 3/4 id",
 	},
-	{id: "claude-sonnet-4-6", window: 1000000, output: 128000, wantWireModel: "claude-sonnet-4-6"},
+	// Deleted from the catalogue on 2026-12-06: the lane answers 404, so the
+	// catalogue must not advertise it (retired: true asserts exactly that).
+	{id: "claude-sonnet-4-6", retired: true},
 	// DEFAULT_CAPABILITIES' maxOutput (capabilities.js:63) is what upstream
 	// resolves for this id: its `*claude*opus*` pattern declares flags and a
 	// thinking shape only. The lane now carries that as a floor
 	// (antigravityClaudeMaxOutputFloor), so the port publishes upstream's 64000
 	// instead of the 8192 the shared claude substring row guessed.
-	{id: "claude-opus-4-6-thinking", window: 200000, output: 64000, wantWireModel: "claude-opus-4-6-thinking"},
+	{id: "claude-opus-4-6-thinking", retired: true},
 	{id: "gpt-oss-120b-medium", window: 128000, output: 64000, wantWireModel: "gpt-oss-120b-medium"},
 	{
 		id: "gemini-3-flash", window: 1048576, output: 65536, wantWireModel: "gemini-3.8-flash-high",

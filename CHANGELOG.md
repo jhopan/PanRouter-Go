@@ -1,5 +1,39 @@
 # Changelog
 
+## [v1.0.19] - 2026-12-06
+
+### fix(antigravity): stop offering the Claude family the lane no longer serves
+
+`claude-sonnet-4-6` and `claude-opus-4-6-thinking` answered 404 NOT_FOUND on the
+Antigravity lane, and the operator hit it from the picker. Measured 2026-12-06
+against the live catalogue (21 ids, unchanged since 2026-12-04): the 4.6 family is
+**gone**, and the 5.5 family is published only as `claude-sonnet-5-5-disabled` /
+`claude-opus-5-5-disabled`. No Claude model can serve a turn on this lane at all;
+other providers still serve Claude.
+
+The catalogue was offering ten ids that cannot answer: the two 4.6 ids and the
+eight 5.5 tiers this port had declared. They are removed from the provider
+registry (`ag`, `antigravity`) and from the dashboard catalogue
+(`web/src/lib/models.ts`), so the picker stops offering them — the parity test
+only checks registry → dashboard, so a stale dashboard row has to be removed
+deliberately.
+
+Two guards keep them out if a live import brings them back:
+
+- `AntigravityRetiredModelIDs` gains the two 4.6 ids;
+- `IsDiscoverableAntigravityModel` rejects any id ending in `-disabled`, which is
+  how the catalogue marks a family the lane will not serve (both Claude 5.5 ids,
+  Gemini 4 Carbon, Gemini 4 Neon). A bare retired-list entry per id would have to
+  be extended every time Cloudflare-style retirement happens; the marker is the
+  catalogue's own word for it.
+
+Verification: `TestIsDiscoverableAntigravityModel_RejectsWhatTheLaneWillNotServe`
+covers served ids, the deleted 4.6 family, the disabled marker and the non-chat
+rules; `TestAntigravityRegistryDropsTheDeadClaudeFamily` fails if any `claude-*`
+id returns to the `ag`/`antigravity` registry. `go test ./...` green, `go vet`
+clean, `bun test src/lib/models.test.ts` green, Svelte ratchet at baseline.
+
+
 ## [v1.0.18] - 2026-12-05
 
 ### feat(kiro): answer the enrolled-account 429 on the CreateResponse lane

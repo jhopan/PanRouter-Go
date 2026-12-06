@@ -46,6 +46,12 @@ var AntigravityRetiredModelIDs = map[string]bool{
 	"gemini-2.5-flash":                        true,
 	"gemini-2.5-flash-lite":                   true,
 	"gemini-2.5-computer-use-preview-10-2025": true,
+	// Claude: the 4.6 family was deleted from the catalogue (2026-12-06), and the
+	// 5.5 family is published only as `-disabled`. Neither can serve a turn on
+	// this lane, so a stale catalogue or a pinned id must not put them back in
+	// the picker.
+	"claude-sonnet-4-6":        true,
+	"claude-opus-4-6-thinking": true,
 }
 
 // IsDiscoverableAntigravityModel reports whether a catalogue id is a
@@ -60,6 +66,12 @@ func IsDiscoverableAntigravityModel(modelID string) bool {
 		return false
 	}
 	if AntigravityNonChatModelIDs[id] || AntigravityRetiredModelIDs[id] {
+		return false
+	}
+	// The catalogue marks a model the lane will not serve with a "-disabled"
+	// suffix (2026-12-06: both Claude 5.5 ids, Gemini 4 Carbon and Neon). An id
+	// carrying that marker answers 404, so it is not callable and not offered.
+	if strings.HasSuffix(strings.ToLower(id), "-disabled") {
 		return false
 	}
 	// Internal chat slots the backend reserves (e.g. chat_20706).
