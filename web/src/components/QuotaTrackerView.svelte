@@ -1594,7 +1594,9 @@
               />
               {#if visibleQuotas.length === 0 && rawQuotas.length === 0}
                 <div class="py-3 text-center text-xs text-text-muted">
-                  Account active. No quota limits tracked.
+                  {isActive
+                    ? 'Account active. No quota limits tracked.'
+                    : 'Connection is off. Turn it on to track quota.'}
                 </div>
               {/if}
             {/if}

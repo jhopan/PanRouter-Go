@@ -1767,20 +1767,25 @@ var antigravityDashboardBaseURL = "https://cloudcode-pa.googleapis.com"
 var antigravityDailyBaseURL = "https://daily-cloudcode-pa.googleapis.com"
 
 var antigravityImportantModels = map[string]bool{
-	"gemini-4-carbon-high": true, "gemini-4-carbon-medium": true, "gemini-4-carbon-low": true,
-	"gemini-4-carbon":     true,
-	"gemini-4-argon-high": true, "gemini-4-argon-medium": true, "gemini-4-argon-low": true,
-	"gemini-4-argon":        true,
-	"gemini-3.8-flash-high": true, "gemini-3.8-flash-medium": true, "gemini-3.8-flash-low": true,
-	"gemini-3.7-flash-high": true, "gemini-3.7-flash-medium": true, "gemini-3.7-flash-low": true,
-	"gemini-3.6-flash-high": true, "gemini-3.6-flash-medium": true, "gemini-3.6-flash-low": true,
-	"gemini-3.1-pro-high": true, "gemini-pro-agent": true, "gemini-3.1-pro-low": true,
-	"claude-sonnet-5-5-high": true, "claude-sonnet-5-5-medium": true, "claude-sonnet-5-5-low": true,
-	"claude-sonnet-5-5": true, "claude-opus-5-5-high": true, "claude-opus-5-5-medium": true,
-	"claude-opus-5-5-low": true, "claude-opus-5-5": true,
-	"claude-sonnet-4-6": true, "claude-opus-4-6-thinking": true,
-	"gpt-oss-120b-medium":    true,
-	"gemini-3.1-flash-image": true,
+	// The ids the live catalogue serves (measured 2026-12-06/08). The previous
+	// rows named Carbon, Argon, the 3.8 per-tier ids and Claude 4.6 — all of
+	// which 404 now — while missing the ids that do answer, so this curve showed
+	// nothing on a healthy account.
+	"gemini-3.8-flash-tiered":        true,
+	"gemini-4-hydrogen-low":          true,
+	"gemini-4-hydrogen-medium":       true,
+	"gemini-4-hydrogen-high":         true,
+	"gemini-4-hydrogen-xhigh":        true,
+	"gemini-4-hydrogen-sonar":        true,
+	"gemini-4-hydrogen-tiered-high":  true,
+	"gemini-4-hydrogen-tiered-xhigh": true,
+	"gemini-3-flash":                 true,
+	"gemini-2.5-flash":               true,
+	"gemini-2.5-flash-lite":          true,
+	"gemini-2.5-flash-thinking":      true,
+	"gemini-3.5-flash-lite":          true,
+	"gemini-3.1-flash-lite":          true,
+	"gemini-3.1-flash-image":         true,
 }
 
 func antigravityDashboardHeaders(accessToken string) map[string]string {
@@ -1874,7 +1879,14 @@ func fetchAntigravityDashboardUsage(ctx context.Context, accessToken, projectID 
 		return usageResult{plan: plan, message: fmt.Sprintf("Antigravity error: quota API returned %d.", status), ineligible: sub.eligibility}
 	}
 	quotas := map[string]any{}
-	isFreeTier := sub.paidTierID == "" || sub.paidTierID == "free-tier"
+	// The tier id is not a reliable signal: an account that was never onboarded
+	// reports currentTier null while its catalogue already carries per-model
+	// quotaInfo (measured 2026-12-08 on an account with 99% remaining). Reading
+	// the data first keeps such an account out of the weekly path, whose RPC
+	// refuses it with a license 403 and left the panel saying "no quota limits
+	// tracked" about an account that had almost all of its quota.
+	hasModelQuota := antigravityCatalogueHasModelQuota(body)
+	isFreeTier := !hasModelQuota && (sub.paidTierID == "" || sub.paidTierID == "free-tier")
 	if !isFreeTier {
 		if models, _ := body["models"].(map[string]any); models != nil {
 			for modelKey, infoRaw := range models {
@@ -1912,7 +1924,8 @@ func fetchAntigravityDashboardUsage(ctx context.Context, accessToken, projectID 
 	// Hits DAILY retrieveUserQuotaSummary like upstream (PROD returns a
 	// different weekly view) and parses weekly-only buckets like upstream
 	// (no session rows — upstream shows 19 rows, not 21).
-	if weekly := fetchAntigravityDashboardWeekly(ctx, accessToken, pid); len(weekly) > 0 {
+	weekly := fetchAntigravityDashboardWeekly(ctx, accessToken, pid)
+	if len(weekly) > 0 {
 		for key, wq := range weekly {
 			if key == "gemini_weekly" {
 				antigravityReconcileFamily(quotas, "gemini-", "image", wq)
@@ -1953,7 +1966,38 @@ func fetchAntigravityDashboardUsage(ctx context.Context, accessToken, projectID 
 			}
 		}
 	}
-	return usageResult{plan: plan, quotas: quotas}
+	if len(quotas) == 0 {
+		// An empty panel with no explanation is what made a healthy account look
+		// dead: it had quotaInfo in the catalogue and the weekly RPC refused it,
+		// so both branches produced nothing and the UI said "no quota limits
+		// tracked". Say that instead of going quiet.
+		return usageResult{plan: plan, ineligible: sub.eligibility,
+			message: "Antigravity reported no quota rows for this account. Chat may still work; the panel fills in after the account's next turn."}
+	}
+	// The verdict rides on every return, not only the failures. loadCodeAssist
+	// answers 200 with ineligibleTiers while the catalogue still lists models
+	// (measured 2026-12-08: a VALIDATION_REQUIRED account answered 200 with 17
+	// quota rows), so a verdict dropped here is a badge the operator never sees
+	// and an account that looks healthy while it refuses every model.
+	return usageResult{plan: plan, quotas: quotas, ineligible: sub.eligibility}
+}
+
+// antigravityCatalogueHasModelQuota reports whether a catalogue answer carries
+// per-model quota at all. It is the signal the panel branches on: the tier id
+// says "not onboarded" for accounts that already have quota rows, and the weekly
+// summary RPC refuses those with a license 403.
+func antigravityCatalogueHasModelQuota(body map[string]any) bool {
+	models, _ := body["models"].(map[string]any)
+	for _, infoRaw := range models {
+		info, _ := infoRaw.(map[string]any)
+		if info == nil {
+			continue
+		}
+		if _, ok := info["quotaInfo"].(map[string]any); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // fetchAntigravityDashboardWeekly mirrors antigravity-weekly.js: DAILY
