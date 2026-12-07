@@ -1,5 +1,44 @@
 # Changelog
 
+## [v1.0.20] - 2026-12-08
+
+### fix(antigravity): show the verification badge the success path dropped
+
+An account Google had flagged (`ineligibleTiers` -> `VALIDATION_REQUIRED`) showed
+as a healthy row: no badge, no verification link, and a quota panel reading
+"Account active. No quota limits tracked." against an account that still had 99%
+of its quota. Three defects stacked behind that.
+
+`fetchAntigravityDashboardUsage` attached the verdict on its failure returns
+only, so a reading that **succeeded** dropped it - and a flagged account reads
+successfully: `loadCodeAssist` answers 200 with `ineligibleTiers` while
+`fetchAvailableModels` still returns models with `quotaInfo` (measured 2026-12-08:
+17 of 21 rows, `remainingFraction` 0.9917). The badge had nothing to render.
+
+The panel also chose its read path from the tier id, and an account that was never
+onboarded reports `currentTier: null`: it took the free-tier weekly path, whose
+`retrieveUserQuotaSummary` refuses exactly those accounts with
+`403 You do not have a valid license of this product` - an empty result with no
+explanation. The path now follows the catalogue's own `quotaInfo`
+(`antigravityCatalogueHasModelQuota`), and an empty result returns a message
+instead of a blank panel.
+
+`antigravityImportantModels` named Carbon, Argon, the 3.8 per-tier ids and Claude
+4.6, none of which the catalogue serves, while missing every
+`gemini-4-hydrogen-*`. It now covers the ids the live catalogue answers with
+(measured 2026-12-08: hydrogen x7, `gemini-3.8-flash-tiered`, 2.5/3/3.1/3.5).
+
+`QuotaTrackerView.svelte` no longer calls a switched-off connection "Account
+active" - it says the connection is off.
+
+Verification: `TestFetchAntigravityDashboardUsage_CarriesVerdictWithRows` fails
+with `ineligible = nil` without the first fix, and asserts the catalogue row, the
+internal tab model being filtered out, and the copyable `validationUrl` on the
+response; `TestAntigravityImportantModelsCoversLiveCatalogue` and
+`TestAntigravityCatalogueHasModelQuota` pin the rest. `go build ./...` and
+`go test ./internal/handlers/dashboard/` green, Svelte ratchet at baseline (72).
+
+
 ## [v1.0.19] - 2026-12-06
 
 ### fix(antigravity): stop offering the Claude family the lane no longer serves
