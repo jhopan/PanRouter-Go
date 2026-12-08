@@ -25,16 +25,33 @@
   } = $props()
 
   const verdict = $derived(readAntigravityEligibility(ineligible))
+
+  /**
+   * Google does not always send a link, and the badge must not imply one exists.
+   * An age-restricted account answers with `reasonCode` only — measured
+   * 2026-12-08 on basuridanti@gmail.com: RESTRICTED_AGE carried reasonCode,
+   * reasonMessage, tierId and tierName, and no validationUrl at all — so the
+   * operator saw "Needs verification" with nothing to copy.
+   */
+  const REASON_LABEL: Record<string, string> = { RESTRICTED_AGE: 'Age-restricted' }
+  const REASON_HINT: Record<string, string> = {
+    RESTRICTED_AGE:
+      'Google refuses every model for an account under 18 and sends no verification link — the account holder has to be 18 or older.',
+  }
+  const label = $derived(REASON_LABEL[verdict.reasonCode] ?? 'Needs verification')
+  const hint = $derived(
+    REASON_HINT[verdict.reasonCode] ?? 'It refuses every model until it is verified in a browser.',
+  )
 </script>
 
 {#if verdict.state === 'flagged'}
   <div class="mt-1 flex flex-wrap items-center gap-1">
     <span
       class="inline-flex items-center gap-1 rounded-full bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold text-orange-600 dark:text-orange-400"
-      title={`Google flagged this account (${verdict.reasonCode}). It refuses every model until it is verified in a browser.`}
+      title={`Google flagged this account (${verdict.reasonCode}). ${hint}`}
     >
       <span class="material-symbols-outlined text-[12px]">gpp_maybe</span>
-      Needs verification
+      {label}
     </span>
 
     {#if verdict.validationUrl}
@@ -59,6 +76,14 @@
         <span class="material-symbols-outlined text-[12px]">open_in_new</span>
         Verify
       </a>
+    {:else}
+      <span
+        class="inline-flex items-center gap-1 rounded-full border border-border-subtle px-2 py-0.5 text-[10px] text-text-muted"
+        title="Google's refusal carried no validationUrl, so there is nothing to copy or open for this account."
+      >
+        <span class="material-symbols-outlined text-[12px]">link_off</span>
+        No link from Google
+      </span>
     {/if}
   </div>
 {/if}
