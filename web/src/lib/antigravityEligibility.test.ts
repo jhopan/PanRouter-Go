@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  AGE_VERIFICATION_URL,
   isAntigravityFlagged,
   readAntigravityEligibility,
+  RESTRICTED_AGE,
   VALIDATION_REQUIRED,
 } from './antigravityEligibility'
 
@@ -51,6 +53,24 @@ describe('readAntigravityEligibility', () => {
   it('ignores a non-string link rather than sending the operator to it', () => {
     expect(readAntigravityEligibility({ eligible: false, validationUrl: 42 }).validationUrl).toBeNull()
     expect(readAntigravityEligibility({ eligible: true, validationUrl: '' }).validationUrl).toBeNull()
+  })
+  it("falls back to Google's age check when an age refusal carries no link", () => {
+    // RESTRICTED_AGE arrives as reasonCode/reasonMessage/tierId/tierName and no
+    // validationUrl (measured 2026-12-08), so the operator was left without a
+    // link. The Antigravity FAQ names the age-verification page as the route.
+    const verdict = readAntigravityEligibility({ eligible: false, reasonCode: RESTRICTED_AGE })
+    expect(verdict.state).toBe('flagged')
+    expect(verdict.reasonCode).toBe(RESTRICTED_AGE)
+    expect(verdict.validationUrl).toBe(AGE_VERIFICATION_URL)
+  })
+  it("keeps Google's own link when an age refusal carries one", () => {
+    const googleLink = 'https://accounts.google.com/v3/signin/continue?authuser=2'
+    const verdict = readAntigravityEligibility({
+      eligible: false,
+      reasonCode: RESTRICTED_AGE,
+      validationUrl: googleLink,
+    })
+    expect(verdict.validationUrl).toBe(googleLink)
   })
 })
 

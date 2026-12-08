@@ -31,6 +31,22 @@ export interface AntigravityEligibilityVerdict {
 /** The reason code Google uses when an account must be re-verified. */
 export const VALIDATION_REQUIRED = 'VALIDATION_REQUIRED'
 
+/** The reason code Google uses when the account is under the minimum age. */
+export const RESTRICTED_AGE = 'RESTRICTED_AGE'
+
+/**
+ * Google's age-verification page — the route the Antigravity FAQ names for an
+ * account blocked on age ("If you meet the minimum age requirement, you can
+ * verify your age to continue using Antigravity",
+ * https://antigravity.google/docs/faq).
+ *
+ * The refusal payload does NOT carry this link: measured 2026-12-08 on
+ * basuridanti@gmail.com, the RESTRICTED_AGE tier answered with reasonCode,
+ * reasonMessage, tierId and tierName only, so the badge had nothing to copy and
+ * the operator was left hunting for a link that Google never sent.
+ */
+export const AGE_VERIFICATION_URL = 'https://myaccount.google.com/age-verification'
+
 /**
  * Reads the eligibility verdict out of a usage response's `ineligible` field.
  * Accepts anything: an absent field, a non-object, or an object with missing
@@ -46,7 +62,10 @@ export function readAntigravityEligibility(raw: unknown): AntigravityEligibility
 
   if (verdict.eligible === false) {
     const reasonCode = typeof verdict.reasonCode === 'string' && verdict.reasonCode ? verdict.reasonCode : VALIDATION_REQUIRED
-    return { state: 'flagged', reasonCode, validationUrl }
+    // Google's own link always wins; the age gate is the one refusal that never
+    // carries one, and the operator still needs somewhere to click.
+    const link = validationUrl ?? (reasonCode === RESTRICTED_AGE ? AGE_VERIFICATION_URL : null)
+    return { state: 'flagged', reasonCode, validationUrl: link }
   }
   if (verdict.eligible === true) {
     return {

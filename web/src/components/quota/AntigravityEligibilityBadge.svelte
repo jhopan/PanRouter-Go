@@ -27,16 +27,16 @@
   const verdict = $derived(readAntigravityEligibility(ineligible))
 
   /**
-   * Google does not always send a link, and the badge must not imply one exists.
-   * An age-restricted account answers with `reasonCode` only — measured
+   * Google does not always send a link. The age gate never does — measured
    * 2026-12-08 on basuridanti@gmail.com: RESTRICTED_AGE carried reasonCode,
-   * reasonMessage, tierId and tierName, and no validationUrl at all — so the
-   * operator saw "Needs verification" with nothing to copy.
+   * reasonMessage, tierId and tierName only — so `readAntigravityEligibility`
+   * falls back to Google's age-verification page for it and the badge keeps the
+   * reason-specific wording.
    */
   const REASON_LABEL: Record<string, string> = { RESTRICTED_AGE: 'Age-restricted' }
   const REASON_HINT: Record<string, string> = {
     RESTRICTED_AGE:
-      'Google refuses every model for an account under 18 and sends no verification link — the account holder has to be 18 or older.',
+      'Google refuses every model for an account under 18. Verification goes through Google\u2019s age check.',
   }
   const label = $derived(REASON_LABEL[verdict.reasonCode] ?? 'Needs verification')
   const hint = $derived(
