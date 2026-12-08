@@ -1,5 +1,34 @@
 # Changelog
 
+## [v1.0.21] - 2026-12-08
+
+### fix(antigravity): read quota where an exhausted account reads as exhausted
+
+Accounts that had spent their weekly budget kept receiving requests. The routing
+quota read - `RefreshAntigravityQuota` and the weekly summary behind it - rode
+PROD (`cloudcode-pa.googleapis.com`), and PROD answers the same request with an
+OPTIMISTIC reading: measured 2026-12-08 on `dermikamarpaung@gmail.com`, which
+Google was refusing with `429 RESOURCE_EXHAUSTED`, the daily host reported all 17
+Gemini rows at 0% while PROD reported the same rows at 100%.
+
+With an optimistic row, `quotaEntryExhausted` never saw a spent bucket, so
+`HandleAntigravityQuotaError` fell through to the strike path and returned nil;
+the caller applied its default 300s cooldown and the account was requested again
+five minutes later - the `connection locked ... cooldown_s=300` the operator saw
+repeating for the same accounts all afternoon.
+
+Both RPCs now ride `daily-cloudcode-pa.googleapis.com`, which is what the Next.js
+reference declares (`quotaApiUrl` and `quotaSummaryApiUrl` in
+`tests/__baseline__/providers-baseline.json`, `ANTIGRAVITY_IDE_BASE_URL` in
+`open-sse/providers/shared.js`).
+
+Verification: against the live account, the routing call read 100% per row and
+returned nil before the fix; after it, the same call reads 0% and parks the
+account (`quota exhausted; CACHE_BLOCK until reset`, bucket `gemini_weekly`,
+160h). `TestAntigravityQuotaReadsRideTheDailyHost` pins the host, and
+`go test ./internal/handlers/chat/` is green (157s).
+
+
 ## [v1.0.20] - 2026-12-08
 
 ### fix(antigravity): show the verification badge the success path dropped
