@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -694,5 +695,26 @@ func TestAntigravityRoster_DropsUnservedModel(t *testing.T) {
 	}
 	if !IsAntigravityModelBlocked(connID, "claude-opus-5-5") {
 		t.Errorf("unserved model must be blocked from routing")
+	}
+}
+
+// Both Antigravity quota RPCs must ride the DAILY host. PROD answers the same
+// request with an optimistic reading — measured 2026-12-08 on an account Google
+// was refusing with 429 RESOURCE_EXHAUSTED, daily reported every Gemini row at
+// 0% and PROD reported the same rows at 100% — which is why no exhausted account
+// was ever parked and each one was requested again every 300s. The Next.js
+// reference declares the same two URLs on daily
+// (tests/__baseline__/providers-baseline.json: quotaApiUrl, quotaSummaryApiUrl).
+func TestAntigravityQuotaReadsRideTheDailyHost(t *testing.T) {
+	const daily = "https://daily-cloudcode-pa.googleapis.com"
+	if antigravityQuotaBaseURL != daily {
+		t.Fatalf("antigravityQuotaBaseURL = %q, want %q (PROD answers optimistically; see the comment on the var)",
+			antigravityQuotaBaseURL, daily)
+	}
+	if !strings.Contains(antigravityQuotaBaseURL+"/v1internal:fetchAvailableModels", daily) {
+		t.Fatalf("fetchAvailableModels does not ride the daily host: %q", antigravityQuotaBaseURL)
+	}
+	if !strings.Contains(antigravityQuotaBaseURL+"/v1internal:retrieveUserQuotaSummary", daily) {
+		t.Fatalf("retrieveUserQuotaSummary does not ride the daily host: %q", antigravityQuotaBaseURL)
 	}
 }

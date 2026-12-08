@@ -33,10 +33,21 @@ type AntigravityWeeklyQuota struct {
 	DisplayName         string    `json:"displayName"`
 }
 
-// antigravityQuotaBaseURL hosts the v1internal:fetchAvailableModels discovery RPC.
-// Discovery stays on PROD (parity with the Next.js reference); the daily host only
-// serves chat traffic. A var (not const) so tests can point it at a local server.
-var antigravityQuotaBaseURL = "https://cloudcode-pa.googleapis.com"
+// antigravityQuotaBaseURL hosts the v1internal:fetchAvailableModels and
+// retrieveUserQuotaSummary reads. Both belong on DAILY, which is what the
+// Next.js reference declares (`quotaApiUrl`/`quotaSummaryApiUrl` in
+// tests/__baseline__/providers-baseline.json, ANTIGRAVITY_IDE_BASE_URL in
+// open-sse/providers/shared.js).
+//
+// PROD answers the same request with an OPTIMISTIC reading: measured 2026-12-08
+// on an account Google was refusing with 429 RESOURCE_EXHAUSTED, the daily host
+// reported every Gemini row at 0% and PROD reported the same rows at 100%. That
+// is why an exhausted account was never parked — quotaEntryExhausted never saw a
+// spent row, so HandleAntigravityQuotaError fell through and the caller applied
+// its default 300s cooldown, and the account was requested again five minutes
+// later. Do not move this back to PROD.
+// A var (not const) so tests can point it at a local server.
+var antigravityQuotaBaseURL = "https://daily-cloudcode-pa.googleapis.com"
 
 var (
 	agQuotaMu    sync.RWMutex
