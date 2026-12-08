@@ -1,5 +1,29 @@
 # Changelog
 
+## [v1.0.22] - 2026-12-08
+
+### fix(antigravity): say why a flagged account has no link, and give the age check when there is one
+
+The quota tracker showed `Needs verification` for basuridanti@gmail.com with
+nothing to copy, and never said why. Google's refusal for that account is
+`RESTRICTED_AGE` and carries only `reasonCode`, `reasonMessage`, `tierId` and
+`tierName` - no `validationUrl` at all (measured 2026-12-08 against
+`loadCodeAssist`) - so there was nothing to hand over.
+
+The badge now names the reason (`Age-restricted`), and
+`readAntigravityEligibility` falls back to Google's age-verification page
+(`myaccount.google.com/age-verification`), which is the route the Antigravity FAQ
+names for an age block. Google's own link still wins whenever the payload carries
+one, and every other reason without a link keeps the honest `No link from Google`
+instead of inventing a URL. This is the second half of the same gap the v1.0.20
+verdict fix closed: a flagged account now always has either a link or an
+explanation.
+
+Verification: `bun test src/lib/antigravityEligibility.test.ts` -> 10 pass (2 new:
+the age fallback, and Google's link winning when present); `bun run
+ratchet:svelte` -> 0 unresolved identifiers, 72 errors (baseline 72).
+
+
 ## [v1.0.21] - 2026-12-08
 
 ### fix(antigravity): read quota where an exhausted account reads as exhausted
