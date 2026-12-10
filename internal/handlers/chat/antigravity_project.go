@@ -226,6 +226,12 @@ func fetchAntigravityProjectID(ctx context.Context, client *http.Client, accessT
 	if pid != "" {
 		return pid, false, false
 	}
+	// Skip onboardUser when loadCodeAssist already flagged the account ineligible
+	// (VALIDATION_REQUIRED / RESTRICTED_AGE): onboarding cannot provision a
+	// flagged account and only adds extra Cloud Code calls.
+	if v := ParseAntigravityEligibility(data); v != nil && !v.Eligible {
+		return "", false, true
+	}
 
 	// No project from loadCodeAssist — default tier exists, so this token has
 	// none mapped yet (provisioning issue, not transient).

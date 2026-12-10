@@ -280,6 +280,13 @@ var ErrorRules = []ErrorRule{
 	// Google permanently disables Antigravity OAuth accounts for ToS
 	// violations; nothing clears until the operator wins an appeal.
 	{Provider: "antigravity", Text: "disabled in this account for violation", CooldownMs: cooldownBannedAccount},
+	// Google Cloud Code verification gates (`VALIDATION_REQUIRED`,
+	// `RESTRICTED_AGE`): not a transient 2-minute 403, and retrying every two
+	// minutes keeps tripping the checkpoint (PanRouter errorConfig.js:147-148,
+	// 9router PR #5688). Park for 24 hours; check-release lifts it once verified.
+	{Provider: "antigravity", Text: "validation_required", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "verify your account to continue", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "restricted_age", CooldownMs: cooldownBannedAccount},
 	// tos_violation is deliberately NOT a standalone 24h rule: a bare
 	// tos_violation (another provider's refusal, or a user prompt echoed
 	// into an error) must not park a healthy connection. The real Google

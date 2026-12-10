@@ -195,3 +195,52 @@ func TestClassifyError_AntigravityTOSBan(t *testing.T) {
 		t.Error("expected throttle to not classify as permanent failure")
 	}
 }
+
+func TestClassifyError_AntigravityVerificationParks24h(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		body     string
+		wantMs   int
+	}{
+		{
+			name:     "validation required on antigravity",
+			provider: "antigravity",
+			body:     `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED"}]}}`,
+			wantMs:   cooldownBannedAccount,
+		},
+		{
+			name:     "verify wording via ag alias",
+			provider: "ag",
+			body:     "Verify your account to continue.",
+			wantMs:   cooldownBannedAccount,
+		},
+		{
+			name:     "restricted age on antigravity",
+			provider: "antigravity",
+			body:     `{"reasonCode":"RESTRICTED_AGE"}`,
+			wantMs:   cooldownBannedAccount,
+		},
+		{
+			name:     "other providers keep generic 2m 403 cooldown",
+			provider: "gemini",
+			body:     "Verify your account to continue. VALIDATION_REQUIRED",
+			wantMs:   cooldownLong,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cls := ClassifyErrorForProvider(http.StatusForbidden, tc.body, 0, tc.provider)
+			if !cls.ShouldFallback {
+				t.Fatalf("ShouldFallback = false, want true")
+			}
+			if cls.Banned {
+				t.Fatalf("Banned = true, want false (24h park, not permanent ban)")
+			}
+			if cls.CooldownMs != tc.wantMs {
+				t.Errorf("CooldownMs = %d, want %d", cls.CooldownMs, tc.wantMs)
+			}
+		})
+	}
+}

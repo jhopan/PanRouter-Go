@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	json "encoding/json/v2"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -233,8 +235,26 @@ func TestAntigravityCatalogueHasModelQuota(t *testing.T) {
 func TestFetchAntigravityDashboardUsage_CarriesVerdictWithRows(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if got := r.Header.Get("X-Client-Name"); got != "" {
+			t.Errorf("%s sent X-Client-Name=%q, want absent (Hub 2.32.1 capture)", r.URL.Path, got)
+		}
+		if got := r.Header.Get("X-Client-Version"); got != "" {
+			t.Errorf("%s sent X-Client-Version=%q, want absent (Hub 2.32.1 capture)", r.URL.Path, got)
+		}
 		switch r.URL.Path {
 		case "/v1internal:loadCodeAssist":
+			rawReq, _ := io.ReadAll(r.Body)
+			var lcaReq map[string]any
+			if err := json.Unmarshal(rawReq, &lcaReq); err != nil {
+				t.Fatalf("unmarshal loadCodeAssist body: %v", err)
+			}
+			if _, hasMode := lcaReq["mode"]; hasMode {
+				t.Errorf("loadCodeAssist body carries legacy mode field: %s", rawReq)
+			}
+			meta, _ := lcaReq["metadata"].(map[string]any)
+			if meta["ideType"] != "ANTIGRAVITY" || len(meta) != 1 {
+				t.Errorf("loadCodeAssist metadata = %v, want {ideType: ANTIGRAVITY} only", meta)
+			}
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(`{
 				"ineligibleTiers": [{

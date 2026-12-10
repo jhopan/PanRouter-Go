@@ -68,6 +68,17 @@ func TestFetchAntigravityProjectID_outcomes(t *testing.T) {
 			loadAssist: 503,
 			wantNoProj: false,
 		},
+		{
+			// Flagged ineligible in loadCodeAssist: must return noProject=true
+			// immediately without calling onboardUser (onboard 500 would fail if called,
+			// wait — onboard 500 still keeps noProject=true, so verify via separate test).
+			name:       "ineligible tier stops before onboard",
+			loadAssist: 200,
+			loadBody:   `{"ineligibleTiers":[{"reasonCode":"VALIDATION_REQUIRED"}],"allowedTiers":[{"id":"standard-tier","isDefault":true}]}`,
+			onboard:    403,
+			wantNoProj: true,
+			wantAuth:   false,
+		},
 	}
 
 	oldDelay := antigravityProbeDelay

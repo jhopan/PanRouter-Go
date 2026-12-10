@@ -1789,12 +1789,13 @@ var antigravityImportantModels = map[string]bool{
 }
 
 func antigravityDashboardHeaders(accessToken string) map[string]string {
+	// Match PanRouter's Hub 2.32.1 capture (usage/google.js:140-147,
+	// antigravity-weekly.js:123-129): only Authorization, User-Agent, and
+	// Content-Type — never X-Client-Name/X-Client-Version.
 	return map[string]string{
-		"Authorization":    "Bearer " + accessToken,
-		"User-Agent":       providers.AntigravityUserAgent(),
-		"Content-Type":     "application/json",
-		"X-Client-Name":    "antigravity",
-		"X-Client-Version": providers.AntigravityIDEVersion,
+		"Authorization": "Bearer " + accessToken,
+		"User-Agent":    providers.AntigravityUserAgent(),
+		"Content-Type":  "application/json",
 	}
 }
 
@@ -1812,8 +1813,9 @@ type antigravitySubInfo struct {
 func fetchAntigravitySubInfo(ctx context.Context, accessToken string) antigravitySubInfo {
 	var sub antigravitySubInfo
 	status, data, err := usagePost(ctx, antigravityDashboardBaseURL+"/v1internal:loadCodeAssist", map[string]any{
-		"metadata": map[string]any{"ideType": 9, "platform": 2, "pluginType": 2},
-		"mode":     1,
+		// Match PanRouter's Hub 2.32.1 capture (appConstants.js:188-200): bare
+		// string enum ideType without numeric ideType:9, platform, pluginType, or mode:1.
+		"metadata": map[string]any{"ideType": "ANTIGRAVITY"},
 	}, antigravityDashboardHeaders(accessToken))
 	if err != nil || status != http.StatusOK || data == nil {
 		return sub

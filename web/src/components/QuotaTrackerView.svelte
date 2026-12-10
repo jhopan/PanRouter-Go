@@ -101,7 +101,7 @@
   let quotaData = $state<Record<string, QuotaEntry>>({})
   let quotaLoading = $state<Record<string, boolean>>({})
   let quotaErrors = $state<Record<string, string>>({})
-  let autoRefresh = $state(true)
+  let autoRefresh = $state(false)
   let hasHydratedAutoRefresh = $state(false)
   let lastUpdated = $state<Date | null>(null)
   let refreshingAll = $state(false)
@@ -668,6 +668,7 @@
       const data = await api.getProvidersClientPage(params.toString())
       const connectionList = data.connections || []
       connections = connectionList
+      quotaData = filterQuotaStateByConnections({ ...getQuotaCache(), ...quotaData }, connectionList as unknown as ProviderConnectionLike[])
       providerOptions = getProviderOptions(data.providerOptions)
       pagination = getSafePagination(data.pagination, pageSize)
       totals = getSafeTotals(data.totals, connectionList.length, pagination.total)
@@ -738,7 +739,7 @@
     const tick = ++tickCount
     const claudeEvery = Math.round(CLAUDE_REFRESH_INTERVAL_MS / REFRESH_INTERVAL_MS)
     const shouldFetch = (conn: ProviderConnection) =>
-      force || conn.provider !== 'claude' || tick % claudeEvery === 0
+      isActiveConn(conn) && (force || conn.provider !== 'claude' || tick % claudeEvery === 0)
 
     try {
       const visibleConnections = await fetchConnections(page)
@@ -1005,9 +1006,10 @@
     const deepLinkProvider = new URLSearchParams(window.location.search).get('provider')
     if (deepLinkProvider) providerFilter = deepLinkProvider
 
-    // Hydrate auto-refresh preference
-    const stored = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY)
-    autoRefresh = stored === null ? true : stored === 'true'
+    // Always start with auto-refresh off when opening Quota Tracker so
+    // navigating here never triggers a multi-account quota sweep automatically.
+    autoRefresh = false
+    window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, 'false')
     hasHydratedAutoRefresh = true
 
     // Load quota visibility settings
@@ -1035,13 +1037,14 @@
       })
       .catch(() => {})
 
-    // Initial data load
+    // Initial data load — render cached quotas from localStorage without firing
+    // a Refresh All sweep across every account on open.
     void (async () => {
       connectionsLoading = true
       const visibleConnections = await fetchConnections(page)
+      quotaData = filterQuotaStateByConnections(getQuotaCache(), visibleConnections as unknown as ProviderConnectionLike[])
       connectionsLoading = false
       initialLoadDone = true
-      await fetchQuotasFor(visibleConnections, visibleConnections)
     })()
 
     // Pause auto-refresh when tab hidden (Page Visibility API)
@@ -1272,12 +1275,6 @@
           pressed={autoRefresh}
           note={autoRefresh ? `${countdown}s` : ''}
           onSelect={() => (autoRefresh = !autoRefresh)}
-        />
-        <MenuItem
-          label="Refresh all"
-          icon="refresh"
-          disabled={refreshingAll}
-          onSelect={() => refreshAll(true)}
         />
       </Menu>
     </div>

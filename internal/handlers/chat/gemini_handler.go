@@ -160,6 +160,11 @@ func (h *ChatHandler) forwardGeminiNativeRequest(
 					ProjectID: projectID, ErrorMessage: string(uErr.Body),
 				})
 			}
+			if uErr.StatusCode == http.StatusForbidden && provider == "antigravity" {
+				if verdict := AntigravityVerdictFromErrorBody(uErr.Body); verdict != nil && !verdict.Eligible {
+					RecordAntigravityEligibility(connectionID, verdict)
+				}
+			}
 		}
 		return fmt.Errorf("ForwardGemini (%s/%s): %w", provider, modelName, err)
 	}

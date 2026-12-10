@@ -718,3 +718,40 @@ func TestAntigravityQuotaReadsRideTheDailyHost(t *testing.T) {
 		t.Fatalf("retrieveUserQuotaSummary does not ride the daily host: %q", antigravityQuotaBaseURL)
 	}
 }
+
+// RefreshAntigravityQuota and FetchAntigravityWeeklyQuota must match the Hub
+// 2.32.1 wire capture: no X-Client-Name or X-Client-Version headers.
+func TestAntigravityQuotaReads_OmitXClientHeaders(t *testing.T) {
+	ClearAntigravityQuotaCache()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Client-Name"); got != "" {
+			t.Errorf("%s sent X-Client-Name=%q, want absent", r.URL.Path, got)
+		}
+		if got := r.Header.Get("X-Client-Version"); got != "" {
+			t.Errorf("%s sent X-Client-Version=%q, want absent", r.URL.Path, got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1internal:fetchAvailableModels":
+			w.Write([]byte(`{"models":{}}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.8,"resetTime":"2026-12-20T00:00:00Z"}]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := antigravityQuotaBaseURL
+	antigravityQuotaBaseURL = srv.URL
+	defer func() { antigravityQuotaBaseURL = oldBase }()
+
+	quotas, err := RefreshAntigravityQuota(context.Background(), srv.Client(), "conn-hub-wire", "tok-hub-wire", "proj-1")
+	if err != nil {
+		t.Fatalf("RefreshAntigravityQuota: %v", err)
+	}
+	if _, ok := quotas["gemini_weekly"]; !ok {
+		t.Errorf("expected gemini_weekly from weekly fallback, got %v", quotas)
+	}
+}
