@@ -1,5 +1,47 @@
 # Changelog
 
+## [v1.0.23] - 2026-12-11
+
+### fix(antigravity,proxy): align usage, OAuth refreshes, and probes with the connection's proxy/relay, stop Quota Tracker sweeps, and park verification gates for 24h
+
+- **Quota Tracker no longer fires `Refresh all` or auto-refresh on open.**
+  `QuotaTrackerView.svelte` now starts with `autoRefresh = false` every time
+  the view opens, removes the automatic `fetchQuotasFor` sweep on mount (seeding
+  cached rows from `localStorage` instead), drops the `Refresh all` menu button,
+  and skips disabled connections during manual timer refreshes so opening the
+  dashboard with many Antigravity accounts never fires a multi-account burst
+  from one IP.
+- **Usage checks, `check-release`, connection probes, reset credits, and OAuth
+  refreshes now follow the connection's proxy or edge relay** (PanRouter parity).
+  `ChatHandler.ResolveClientForStoredConnection` feeds `HandleGetConnectionUsage`,
+  `checkAndRelease`, `runUsageRefresh`, `usageDo`, `usage_free_pi.go`,
+  `usage_freebuff.go`, `usage_claude_reset.go`, `usage_codex_reset.go`,
+  `usage_glm_reset.go`, `revalidateAntigravitySkips`, `refreshOAuthLocked`,
+  `oauth.StartBackgroundRefresh` (`[BG_TOKEN_REFRESH]`), and `Test Connection`
+  (`connection_probe.go` using `proxy.RelayTransport` so probes without a
+  custom `baseUrl` like Antigravity and Netlify function paths work and respect
+  `proxy.ForbidsDirectReplay`). Inactive or missing bound pools fail closed
+  instead of leaking the host IP.
+- **Park Antigravity `VALIDATION_REQUIRED` and `RESTRICTED_AGE` refusals for 24
+  hours.** Added provider-scoped 24h rules in `internal/providers/errorclassify.go`
+  (PanRouter `errorConfig.js` / 9router PR #5688 parity) so chat 403 checkpoints
+  stop retrying every 2 minutes, and `gemini_handler.go` feeds 403 verdicts
+  directly into `RecordAntigravityEligibility`.
+- **Match PanRouter Hub 2.32.1 wire format on Antigravity quota and
+  `loadCodeAssist` calls.** `usage_providers.go` and `antigravity_quota.go` send
+  `{"metadata":{"ideType":"ANTIGRAVITY"}}` without `mode: 1` or
+  `X-Client-Name`/`X-Client-Version`, and `fetchAntigravityProjectID` skips
+  `onboardUser` when `loadCodeAssist` already reports `ineligibleTiers`.
+
+Verification: `bun run ratchet:svelte` (0 unresolved, 72 errors = baseline),
+`oxlint` clean, `bun test src/lib/antigravityEligibility.test.ts` (10 pass),
+`bun run build`, `go test ./internal/proxy/oauth/ ./internal/app/`, targeted
+`dashboard`, `chat`, and `providers` suites (including
+`TestHandleGetConnectionUsage_AndCheckRelease_RouteViaProxyPool`,
+`TestRefreshBackgroundConnection_UsesClientResolver`, and
+`TestTestConnection_AntigravityRelayedWithoutCustomBaseURL`), and
+`go build ./...` green.
+
 ## [v1.0.22] - 2026-12-08
 
 ### fix(antigravity): say why a flagged account has no link, and give the age check when there is one
