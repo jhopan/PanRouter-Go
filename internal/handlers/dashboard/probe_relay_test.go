@@ -149,3 +149,60 @@ func TestEdgeRelayPoolTypesAreClassifiedOnce(t *testing.T) {
 		t.Error("a missing pool is not a relay")
 	}
 }
+
+func TestTestConnection_AntigravityRelayedWithoutCustomBaseURL(t *testing.T) {
+	var gotTarget, gotPath string
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTarget = r.Header.Get("x-relay-target")
+		gotPath = r.Header.Get("x-relay-path")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free-tier","name":"Free"}}`))
+	}))
+	defer relay.Close()
+
+	prevProbeURL := cloudCodeAssistProbeURL
+	cloudCodeAssistProbeURL = "https://cloudcode-probe.example.invalid/v1internal:loadCodeAssist"
+	defer func() { cloudCodeAssistProbeURL = prevProbeURL }()
+
+	repo, cleanup := setupProbeTestDB(t)
+	defer cleanup()
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create proxyPools: %v", err)
+	}
+	pool, err := repo.InsertProxyPool(db.ProxyPoolData{
+		Name:     "ag-cf-relay",
+		ProxyURL: relay.URL,
+		Type:     "cloudflare",
+	})
+	if err != nil {
+		t.Fatalf("InsertProxyPool: %v", err)
+	}
+	poolID, _ := pool["id"].(string)
+	connData := `{"accessToken":"tok-1","projectId":"proj-1","providerSpecificData":{"proxyPoolId":"` + poolID + `"}}`
+	if err := repo.CreateProviderConnectionFull("ag-probe-relay", "antigravity", "oauth", "ag-probe-relay", nil, connData); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	conn, err := repo.GetProviderConnectionByID("ag-probe-relay")
+	if err != nil || conn == nil {
+		t.Fatalf("GetProviderConnectionByID: %v", err)
+	}
+	raw, _ := decodeConnectionData(conn.Data)
+	h := NewDashboardHandler(repo)
+	out := h.testSingleConnection(context.Background(), conn, parseConnectionProbeData(raw), raw)
+	if !out.valid {
+		t.Fatalf("testSingleConnection valid=false (%s), want true via relay", out.message)
+	}
+	if gotTarget != "https://cloudcode-probe.example.invalid" {
+		t.Errorf("x-relay-target = %q, want https://cloudcode-probe.example.invalid", gotTarget)
+	}
+	if gotPath != "/v1internal:loadCodeAssist" {
+		t.Errorf("x-relay-path = %q, want /v1internal:loadCodeAssist", gotPath)
+	}
+}

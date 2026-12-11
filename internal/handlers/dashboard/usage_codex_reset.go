@@ -32,6 +32,7 @@ type codexResetCreditTarget struct {
 	ConnectionID string
 	AccessToken  string
 	AccountID    string
+	HTTPClient   *http.Client
 }
 
 // resolveCodexResetCreditTarget validates that the connection is one Codex can
@@ -64,6 +65,12 @@ func (h *DashboardHandler) resolveCodexResetCreditTarget(w http.ResponseWriter, 
 		return codexResetCreditTarget{}, false
 	}
 
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		writeResetCreditError(w, proxyErr)
+		return codexResetCreditTarget{}, false
+	}
+
 	var data map[string]any
 	if conn.Data != "" {
 		_ = json.Unmarshal([]byte(conn.Data), &data)
@@ -82,6 +89,7 @@ func (h *DashboardHandler) resolveCodexResetCreditTarget(w http.ResponseWriter, 
 		ConnectionID: conn.ID,
 		AccessToken:  accessToken,
 		AccountID:    psdStr(psd, "chatgptAccountId", "chatgpt_account_id"),
+		HTTPClient:   connClient,
 	}, true
 }
 
@@ -127,7 +135,7 @@ func (h *DashboardHandler) HandleListCodexResetCredits(w http.ResponseWriter, r 
 		return
 	}
 
-	list, err := codexquota.ListResetCredits(r.Context(), nil, target.AccessToken, target.AccountID, nil, time.Now())
+	list, err := codexquota.ListResetCredits(r.Context(), target.HTTPClient, target.AccessToken, target.AccountID, nil, time.Now())
 	if err != nil {
 		writeResetCreditError(w, err)
 		return
@@ -185,7 +193,7 @@ func (h *DashboardHandler) HandleConsumeCodexResetCredit(w http.ResponseWriter, 
 	}
 
 	outcome, credit, err := codexquota.ConsumeResetCredit(
-		r.Context(), nil, target.AccessToken, target.AccountID,
+		r.Context(), target.HTTPClient, target.AccessToken, target.AccountID,
 		body.IdempotencyKey, body.SelectionToken, nil, time.Now(),
 	)
 	if err != nil {

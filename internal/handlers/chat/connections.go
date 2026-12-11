@@ -797,8 +797,24 @@ func (h *ChatHandler) revalidateAntigravitySkips(ctx context.Context, conns []*m
 		// work for nothing on the requests that are not being skipped.
 		return
 	}
+	connByID := make(map[string]*models.ProviderConnection, len(conns))
+	for _, c := range conns {
+		if c != nil && c.ID != "" {
+			connByID[c.ID] = c
+		}
+	}
 	refresh := func(ctx context.Context, connectionID, accessToken, projectID string) (map[string]AntigravityModelQuota, error) {
-		return RefreshAntigravityQuota(ctx, h.Client, connectionID, accessToken, projectID)
+		client := h.Client
+		if conn := connByID[connectionID]; conn != nil {
+			c, cerr := h.ResolveClientForStoredConnection(conn)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if c != nil {
+				client = c
+			}
+		}
+		return RefreshAntigravityQuota(ctx, client, connectionID, accessToken, projectID)
 	}
 	RevalidateAntigravityExhausted(ctx, refresh, AntigravityRevalidateCandidates(conns), model, now)
 }

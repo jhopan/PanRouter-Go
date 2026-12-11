@@ -24,6 +24,7 @@ type claudeResetTarget struct {
 	ConnectionID string
 	AccessToken  string
 	OrgUUID      string
+	Ctx          context.Context
 }
 
 func (h *DashboardHandler) resolveClaudeResetTarget(w http.ResponseWriter, r *http.Request) (claudeResetTarget, bool) {
@@ -47,6 +48,13 @@ func (h *DashboardHandler) resolveClaudeResetTarget(w http.ResponseWriter, r *ht
 		return claudeResetTarget{}, false
 	}
 
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		writeResetCreditError(w, fmt.Errorf("proxy unavailable: %w", proxyErr))
+		return claudeResetTarget{}, false
+	}
+	reqCtx := withUsageHTTPClient(r.Context(), connClient)
+
 	var data map[string]any
 	if conn.Data != "" {
 		_ = json.Unmarshal([]byte(conn.Data), &data)
@@ -62,7 +70,7 @@ func (h *DashboardHandler) resolveClaudeResetTarget(w http.ResponseWriter, r *ht
 
 	orgUUID := psdStr(psd, "organizationUuid", "org_uuid")
 	if orgUUID == "" {
-		if org, err := fetchClaudeOrgUUID(r.Context(), accessToken); err == nil && org != "" {
+		if org, err := fetchClaudeOrgUUID(reqCtx, accessToken); err == nil && org != "" {
 			orgUUID = org
 			if psd == nil {
 				psd = map[string]any{}
@@ -82,6 +90,7 @@ func (h *DashboardHandler) resolveClaudeResetTarget(w http.ResponseWriter, r *ht
 		ConnectionID: conn.ID,
 		AccessToken:  accessToken,
 		OrgUUID:      orgUUID,
+		Ctx:          reqCtx,
 	}, true
 }
 
@@ -127,7 +136,7 @@ func (h *DashboardHandler) HandleListClaudeResetCredits(w http.ResponseWriter, r
 		fetchURL += "?cedar_ember=1&skip_spend=1"
 	}
 
-	status, _, body, err := usageDo(r.Context(), http.MethodGet, fetchURL, map[string]string{
+	status, _, body, err := usageDo(target.Ctx, http.MethodGet, fetchURL, map[string]string{
 		"Authorization":     "Bearer " + target.AccessToken,
 		"Accept":            "application/json",
 		"anthropic-beta":    claudeUsageBeta,
@@ -250,7 +259,7 @@ func (h *DashboardHandler) HandleConsumeClaudeResetCredit(w http.ResponseWriter,
 	}
 	claimBytes, _ := json.Marshal(claimPayload)
 
-	status, _, respBody, err := usageDo(r.Context(), http.MethodPost, claimURL, map[string]string{
+	status, _, respBody, err := usageDo(target.Ctx, http.MethodPost, claimURL, map[string]string{
 		"Authorization":     "Bearer " + target.AccessToken,
 		"Content-Type":      "application/json",
 		"Accept":            "application/json",

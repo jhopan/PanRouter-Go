@@ -52,8 +52,12 @@ func (h *DashboardHandler) HandleGetGLMResetCards(w http.ResponseWriter, r *http
 		writePlainError(w, http.StatusBadRequest, "GLM API key or access token is missing.")
 		return
 	}
-
-	cards, err := fetchGLMResetCards(r.Context(), token)
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		writePlainError(w, http.StatusBadGateway, "Proxy unavailable: "+proxyErr.Error())
+		return
+	}
+	cards, err := fetchGLMResetCards(withUsageHTTPClient(r.Context(), connClient), token)
 	if err != nil {
 		status := http.StatusBadGateway
 		msg := err.Error()
@@ -149,8 +153,14 @@ func (h *DashboardHandler) HandleRedeemGLMResetCard(w http.ResponseWriter, r *ht
 		glmResetMu.Unlock()
 	}()
 
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		writePlainError(w, http.StatusBadGateway, "Proxy unavailable: "+proxyErr.Error())
+		return
+	}
+	reqCtx := withUsageHTTPClient(r.Context(), connClient)
 	// Re-read cards inventory to verify the card exists and is not expired.
-	cardsResp, err := fetchGLMResetCards(r.Context(), token)
+	cardsResp, err := fetchGLMResetCards(reqCtx, token)
 	if err != nil {
 		status := http.StatusBadGateway
 		msg := err.Error()
@@ -208,7 +218,7 @@ func (h *DashboardHandler) HandleRedeemGLMResetCard(w http.ResponseWriter, r *ht
 	}
 
 	payloadBytes, _ := json.Marshal(payload)
-	status, _, out, err := usageDo(r.Context(), http.MethodPost, url, headers, payloadBytes)
+	status, _, out, err := usageDo(reqCtx, http.MethodPost, url, headers, payloadBytes)
 	if err != nil {
 		handlerutil.WriteJSON(w, http.StatusBadGateway, map[string]any{
 			"reset":       false,

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"panrouter/proxy/internal/constants"
 	"panrouter/proxy/internal/db"
 	"panrouter/proxy/internal/handlers/chat"
 	"panrouter/proxy/internal/handlerutil"
@@ -48,7 +49,6 @@ const (
 	clineProbeURL            = "https://api.cline.bot/api/v1/users/me"
 	googleUserinfoURL        = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json"
 	codexProbeURL            = "https://chatgpt.com/backend-api/codex/responses"
-	cloudCodeAssistProbeURL  = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
 	cloudCodeAssistProbeBody = `{"metadata":{"ideType":"IDE_UNSPECIFIED","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}`
 	// Meta's Model API lists its own catalogue for the credential that is
 	// being tested, which is the same call the dashboard's live-model import
@@ -76,6 +76,8 @@ const (
 	connectionBrowserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 )
 
+var cloudCodeAssistProbeURL = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+
 // AnthropicValidationModel is the model an Anthropic-compatible endpoint is
 // probed with when the connection names none itself — no defaultModel and no
 // providerSpecificData.assignedModel — for both the dashboard connection test
@@ -98,6 +100,7 @@ type connectionProbeData struct {
 	ConnectionProxyEnabled bool           `json:"connectionProxyEnabled"`
 	ConnectionProxyURL     string         `json:"connectionProxyUrl"`
 	ConnectionNoProxy      string         `json:"connectionNoProxy"`
+	StrictProxy            bool           `json:"strictProxy"`
 	AllowPrivateNetworking bool           `json:"allowPrivateNetworking"`
 }
 
@@ -137,7 +140,7 @@ var connectionProbeDo = func(ctx context.Context, client *http.Client, method, r
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
-	if isProxyFailure(err, resp) {
+	if isProxyFailure(err, resp) && !proxy.ForbidsDirectReplay(client) {
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -380,6 +383,14 @@ func (h *DashboardHandler) testSingleConnection(ctx context.Context, conn *model
 		ctx = proxy.WithAllowPrivateNetworking(ctx)
 	}
 	client, proxyURL := h.probeHTTPClient(data, raw)
+	if client == nil && proxyURL == "" && conn != nil && h.Repo != nil {
+		ch := &chat.ChatHandler{Repo: h.Repo, Client: &http.Client{Timeout: connectionProbeTimeout}}
+		resolved, rerr := ch.ResolveClientForStoredConnection(conn)
+		if rerr != nil {
+			return probeOutcome{message: "Proxy unavailable: " + rerr.Error()}
+		}
+		client = resolved
+	}
 	if proxyURL != "" {
 		if err := probeProxyURL(ctx, proxyURL); err != nil {
 			return probeOutcome{message: err.Error()}
@@ -410,10 +421,12 @@ func (h *DashboardHandler) probeHTTPClient(data connectionProbeData, raw map[str
 
 	var proxyURLStr string
 	edgeRelay := false
-	if poolID != "" {
+	strictProxy := data.StrictProxy
+	if poolID != "" && h.Repo != nil {
 		if pool, err := h.Repo.GetProxyPool(poolID); err == nil && pool != nil && pool.IsActive {
 			proxyURLStr = pool.NextURL()
 			edgeRelay = pool.IsEdgeRelay()
+			strictProxy = pool.StrictProxy
 		}
 	}
 	if proxyURLStr == "" {
@@ -427,25 +440,38 @@ func (h *DashboardHandler) probeHTTPClient(data connectionProbeData, raw map[str
 				target = u
 			}
 		}
+		if sp, ok := data.ProviderSpecificData["strictProxy"].(bool); ok {
+			strictProxy = sp
+		}
 		if enabled && target != "" {
 			proxyURLStr = target
+		} else if v := psdStr(data.ProviderSpecificData, "vercelRelayUrl"); v != "" {
+			proxyURLStr = v
+			edgeRelay = true
 		}
 	}
 	if proxyURLStr == "" {
 		return nil, ""
 	}
 	if edgeRelay {
-		return newProbeRelayClient(proxyURLStr, probeUpstreamURL(data, raw)), ""
+		return &http.Client{
+			Timeout:   connectionProbeTimeout,
+			Transport: proxy.RelayTransport(proxyURLStr, constants.DefaultHTTPTransportConfig.NewTransport()),
+		}, ""
 	}
 
 	if _, err := url.Parse(proxyURLStr); err != nil {
 		return nil, ""
 	}
 	tr := proxy.NewSafeTransportForProxy(proxyURLStr)
-	return &http.Client{
+	client := &http.Client{
 		Transport: tr,
 		Timeout:   connectionProbeTimeout,
-	}, proxyURLStr
+	}
+	if strictProxy {
+		client = proxy.ForbidDirectReplay(client)
+	}
+	return client, proxyURLStr
 }
 
 // probeUpstreamURL is the provider endpoint a probe should be aimed at, from
