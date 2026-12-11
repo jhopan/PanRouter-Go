@@ -73,7 +73,7 @@ func fetchFreePiUsage(ctx context.Context, apiKey, baseURL string) usageResult {
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := usageHTTPClient.Do(req)
+	resp, err := usageClientFromContext(ctx).Do(req)
 	if err != nil {
 		return usageResult{message: fmt.Sprintf("free-pi: %v", err)}
 	}
@@ -193,7 +193,7 @@ func freePiFetchModelsFromClientVersion(ctx context.Context, apiKey string, psd 
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := usageHTTPClient.Do(req)
+	resp, err := usageClientFromContext(ctx).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("free-pi models: %w", err)
 	}

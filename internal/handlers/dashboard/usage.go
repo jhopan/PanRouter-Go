@@ -84,19 +84,30 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 		return
 	}
 
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		handlerutil.WriteJSON(w, http.StatusOK, usageResult{
+			plan:       conn.Provider,
+			message:    "Proxy unavailable: " + proxyErr.Error(),
+			ineligible: antigravityCachedVerdict(conn),
+		}.toResponse())
+		return
+	}
+	ctx := withUsageHTTPClient(r.Context(), connClient)
+
 	creds := usageCredentials{raw: data, provider: conn.Provider}
 	// A pre-read refresh only makes sense when the token is inside its expiry
 	// window. When it is not, the single retry below is the one attempt: a
 	// second call would repeat a request whose outcome is already known.
 	preRead := usageRefreshOutcome{}
 	if creds.needsRefresh() {
-		preRead = h.runUsageRefresh(r.Context(), conn, creds)
+		preRead = h.runUsageRefresh(ctx, conn, creds)
 		if preRead.err != nil {
 			log.Warn("usage", "credential refresh failed", "provider", conn.Provider, "conn", connID, "error", preRead.err)
 		}
 	}
 
-	res, ok := fetchProviderUsage(r.Context(), conn.Provider, data)
+	res, ok := fetchProviderUsage(ctx, conn.Provider, data)
 	// Upstream force-refreshes and retries exactly once here
 	// (src/app/api/usage/[connectionId]/route.js): a stored access token can age
 	// out while the refresh token is still good. That retry is only worth a call
@@ -104,11 +115,11 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 	// rejected exchange just spent the call twice and logged the same failure
 	// twice, which is what the double warning per account came from.
 	if ok && !preRead.attempted && isAuthExpiredUsageMessage(res) {
-		retry := h.runUsageRefresh(r.Context(), conn, creds)
+		retry := h.runUsageRefresh(ctx, conn, creds)
 		if retry.err != nil {
 			log.Warn("usage", "forced credential refresh failed", "provider", conn.Provider, "conn", connID, "error", retry.err)
 		} else if retry.refreshed {
-			if retried, retryOK := fetchProviderUsage(r.Context(), conn.Provider, data); retryOK {
+			if retried, retryOK := fetchProviderUsage(ctx, conn.Provider, data); retryOK {
 				recordProviderUsageReading(conn, retried)
 				handlerutil.WriteJSON(w, http.StatusOK, retried.toResponse())
 				return
@@ -134,10 +145,10 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 			// The gate is paced on the request context, not this deadline, so a
 			// long queue cannot expire a fetch that has not started yet; the
 			// 30s budget covers the upstream call itself.
-			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			agCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 
-			res := fetchAntigravityDashboardUsage(ctx, accessToken, projectID)
+			res := fetchAntigravityDashboardUsage(agCtx, accessToken, projectID)
 			// Feed the pre-filter from the same reading the dashboard shows: a
 			// flagged account is skipped before the next request goes out, and a
 			// healthy or no-opinion reading releases a stale flag. Upstream
@@ -260,4 +271,22 @@ func (h *DashboardHandler) HandleGetUsageProviders(w http.ResponseWriter, r *htt
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"providers": list,
 	})
+}
+
+// usageHTTPClientForConnection resolves the connection's proxy/relay client so
+// usage reads, check-release, and credential refreshes leave over the same
+// egress as chat rather than leaking the host's direct IP.
+func (h *DashboardHandler) usageHTTPClientForConnection(conn *models.ProviderConnection) (*http.Client, error) {
+	if h == nil || h.Repo == nil || conn == nil {
+		return usageHTTPClient, nil
+	}
+	ch := &chat.ChatHandler{Repo: h.Repo, Client: usageHTTPClient}
+	client, err := ch.ResolveClientForStoredConnection(conn)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return usageHTTPClient, nil
+	}
+	return client, nil
 }

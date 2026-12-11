@@ -226,6 +226,31 @@ func usagePost(ctx context.Context, rawURL string, payload map[string]any, heade
 // the sender instead of one provider at a time.
 var usageHTTPClient = &http.Client{Transport: proxy.NewFallbackTransport(http.DefaultTransport)}
 
+type usageClientCtxKey struct{}
+
+func withUsageHTTPClient(ctx context.Context, client *http.Client) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, usageClientCtxKey{}, client)
+}
+
+func usageClientFromContext(ctx context.Context) *http.Client {
+	return usageClientFromContextOr(ctx, usageHTTPClient)
+}
+
+func usageClientFromContextOr(ctx context.Context, fallback *http.Client) *http.Client {
+	if ctx != nil {
+		if client, ok := ctx.Value(usageClientCtxKey{}).(*http.Client); ok && client != nil {
+			return client
+		}
+	}
+	return fallback
+}
+
 // usageUserAgent is sent when a fetcher does not set its own, so a request does
 // not announce Go's default "Go-http-client/1.1" to WAF-fronted hosts. Fetchers
 // that already set one (grok-cli, antigravity) keep theirs.
@@ -248,7 +273,7 @@ func usageDo(ctx context.Context, method, rawURL string, headers map[string]stri
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", usageUserAgent)
 	}
-	resp, err := usageHTTPClient.Do(req)
+	resp, err := usageClientFromContext(ctx).Do(req)
 	if err != nil {
 		return 0, nil, nil, err
 	}

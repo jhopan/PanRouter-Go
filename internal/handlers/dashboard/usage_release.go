@@ -86,6 +86,11 @@ func (h *DashboardHandler) checkAndRelease(ctx context.Context, conn *models.Pro
 		_ = json.Unmarshal([]byte(conn.Data), &data)
 	}
 	provider := conn.Provider
+	connClient, proxyErr := h.usageHTTPClientForConnection(conn)
+	if proxyErr != nil {
+		return releaseResult{reason: "Proxy unavailable: " + proxyErr.Error()}, nil
+	}
+	ctx = withUsageHTTPClient(ctx, connClient)
 
 	// ── MiniMax Code ─────────────────────────────────────────────────────────
 	if provider == "minimax-code" || provider == "minimax-code-global" {

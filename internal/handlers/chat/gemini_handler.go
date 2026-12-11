@@ -14,6 +14,7 @@ import (
 	"panrouter/proxy/internal/constants"
 	"panrouter/proxy/internal/handlers/shared"
 	"panrouter/proxy/internal/handlerutil"
+	"panrouter/proxy/internal/models"
 	"panrouter/proxy/internal/providers"
 	"panrouter/proxy/internal/proxy"
 	"panrouter/proxy/internal/proxy/executor"
@@ -405,8 +406,19 @@ func (h *ChatHandler) refreshOAuthLocked(connectionID, currentToken string) (oau
 	if raw, ok := connMap["providerSpecificData"].(map[string]any); ok {
 		connPSD = raw
 	}
+	refreshClient := h.Client
+	if connClient, cerr := h.ResolveClientForStoredConnection(&models.ProviderConnection{
+		ID:       connectionID,
+		Provider: provider,
+		Data:     rawData,
+	}); cerr != nil {
+		return oauthTokenResult{token: currentToken, projectID: projectID, passthrough: true},
+			fmt.Errorf("OAuth refresh for %s: %w", provider, cerr)
+	} else if connClient != nil {
+		refreshClient = connClient
+	}
 	refreshResult, err := oauth.Refresh(context.Background(), &oauth.Params{
-		Client:               h.Client,
+		Client:               refreshClient,
 		Provider:             provider,
 		RefreshToken:         oauthData.RefreshToken,
 		AccessToken:          currentToken,

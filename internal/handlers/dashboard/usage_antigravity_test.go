@@ -6,7 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"panrouter/proxy/internal/db"
+	"panrouter/proxy/internal/proxy/oauth"
 )
 
 func TestFetchAntigravityDashboardWeekly_HundredScaleAndWindow(t *testing.T) {
@@ -324,5 +330,165 @@ func TestFetchAntigravityDashboardUsage_CarriesVerdictWithRows(t *testing.T) {
 	}
 	if raw["validationUrl"] == "" {
 		t.Errorf("response validationUrl is empty, want the copyable link")
+	}
+}
+
+// Usage reads, check-release, and OAuth credential refreshes for a connection
+// bound to a proxy pool must route through that pool (here an edge relay) and
+// never dial the provider directly from the host IP.
+func TestHandleGetConnectionUsage_AndCheckRelease_RouteViaProxyPool(t *testing.T) {
+	fastQuotaGate(t)
+
+	var mu sync.Mutex
+	var relayed []string
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := r.Header.Get("x-relay-target")
+		path := r.Header.Get("x-relay-path")
+		mu.Lock()
+		relayed = append(relayed, target+path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch path {
+		case "/oauth-refresh":
+			w.Write([]byte(`{"access_token":"fresh-tok","expires_in":3600}`))
+		case "/v1internal:loadCodeAssist":
+			w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"name":"Free"}}`))
+		case "/v1internal:fetchAvailableModels":
+			w.Write([]byte(`{"models":{"gemini-3.8-flash-tiered":{"quotaInfo":{"remainingFraction":0.75,"resetTime":"2026-12-20T00:00:00Z"}}}}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.75,"resetTime":"2026-12-20T00:00:00Z"}]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(relaySrv.Close)
+
+	prevDash, prevDaily := antigravityDashboardBaseURL, antigravityDailyBaseURL
+	antigravityDashboardBaseURL = "https://cloudcode.example.invalid"
+	antigravityDailyBaseURL = "https://daily-cloudcode.example.invalid"
+	t.Cleanup(func() {
+		antigravityDashboardBaseURL, antigravityDailyBaseURL = prevDash, prevDaily
+	})
+
+	repo, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create proxyPools: %v", err)
+	}
+
+	pool, err := repo.InsertProxyPool(db.ProxyPoolData{
+		Name:     "cf-relay",
+		ProxyURL: relaySrv.URL,
+		Type:     "cloudflare",
+	})
+	if err != nil {
+		t.Fatalf("InsertProxyPool: %v", err)
+	}
+	poolID, _ := pool["id"].(string)
+
+	prevRefresher := oauth.Get("antigravity")
+	oauth.Register("antigravity", func(ctx context.Context, p *oauth.Params) (*oauth.TokenResult, error) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth.example.invalid/oauth-refresh", nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resp, derr := p.Client.Do(req)
+		if derr != nil {
+			return nil, derr
+		}
+		defer resp.Body.Close()
+		return &oauth.TokenResult{AccessToken: "fresh-tok", ExpiresIn: 3600}, nil
+	})
+	t.Cleanup(func() {
+		if prevRefresher != nil {
+			oauth.Register("antigravity", prevRefresher)
+		} else {
+			oauth.Unregister("antigravity")
+		}
+	})
+
+	expiredAt := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	connData := `{"accessToken":"old-tok","refreshToken":"rt-1","expiresAt":"` + expiredAt + `","projectId":"proj-1","providerSpecificData":{"proxyPoolId":"` + poolID + `"}}`
+	const connID = "ag-proxied-usage"
+	if err := repo.CreateProviderConnectionFull(connID, "antigravity", "oauth", connID, nil, connData); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	router := setupTestRouter(repo)
+
+	// 1. GET /api/usage/{id} -> refresh + all 3 Antigravity RPCs must go via relay.
+	req := httptest.NewRequest(http.MethodGet, "/api/usage/"+connID, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/usage status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. POST /api/usage/{id}/check-release -> must also go via relay.
+	relReq := httptest.NewRequest(http.MethodPost, "/api/usage/"+connID+"/check-release", nil)
+	relRec := httptest.NewRecorder()
+	router.ServeHTTP(relRec, relReq)
+	if relRec.Code != http.StatusOK {
+		t.Fatalf("POST /check-release status = %d, want 200: %s", relRec.Code, relRec.Body.String())
+	}
+
+	mu.Lock()
+	got := append([]string(nil), relayed...)
+	mu.Unlock()
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{
+		"https://oauth.example.invalid/oauth-refresh",
+		"https://cloudcode.example.invalid/v1internal:loadCodeAssist",
+		"https://daily-cloudcode.example.invalid/v1internal:fetchAvailableModels",
+		"https://daily-cloudcode.example.invalid/v1internal:retrieveUserQuotaSummary",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("relayed calls missing %q; got:\n%s", want, joined)
+		}
+	}
+	if len(got) < 7 {
+		t.Errorf("expected refresh (1) + usage (3) + check-release (3) = 7 relayed calls, got %d: %v", len(got), got)
+	}
+
+	// 3. Inactive bound pool must refuse instead of leaking the direct host IP.
+	if _, err := repo.RawDB().Exec(`UPDATE proxyPools SET isActive = 0 WHERE id = ?`, poolID); err != nil {
+		t.Fatalf("deactivate pool: %v", err)
+	}
+	// Invalidate pool cache by using a different connection bound to the inactive pool.
+	inactivePool, err := repo.InsertProxyPool(db.ProxyPoolData{Name: "dead-pool", ProxyURL: relaySrv.URL, Type: "cloudflare"})
+	if err != nil {
+		t.Fatalf("InsertProxyPool 2: %v", err)
+	}
+	deadID, _ := inactivePool["id"].(string)
+	if _, err := repo.RawDB().Exec(`UPDATE proxyPools SET isActive = 0 WHERE id = ?`, deadID); err != nil {
+		t.Fatalf("deactivate pool 2: %v", err)
+	}
+	const connDeadID = "ag-dead-pool"
+	if err := repo.CreateProviderConnectionFull(connDeadID, "antigravity", "oauth", connDeadID, nil,
+		`{"accessToken":"tok","projectId":"proj-1","providerSpecificData":{"proxyPoolId":"`+deadID+`"}}`); err != nil {
+		t.Fatalf("seed dead pool conn: %v", err)
+	}
+	before := len(got)
+	deadReq := httptest.NewRequest(http.MethodGet, "/api/usage/"+connDeadID, nil)
+	deadRec := httptest.NewRecorder()
+	router.ServeHTTP(deadRec, deadReq)
+	if deadRec.Code != http.StatusOK {
+		t.Fatalf("dead pool usage status = %d, want 200", deadRec.Code)
+	}
+	if !strings.Contains(deadRec.Body.String(), "Proxy unavailable:") {
+		t.Errorf("expected Proxy unavailable message, got %s", deadRec.Body.String())
+	}
+	mu.Lock()
+	after := len(relayed)
+	mu.Unlock()
+	if after != before {
+		t.Errorf("inactive pool leaked %d upstream call(s)", after-before)
 	}
 }

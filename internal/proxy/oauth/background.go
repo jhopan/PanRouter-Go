@@ -95,10 +95,14 @@ func SelectConnectionsNeedingRefresh(conns []*models.ProviderConnection, now tim
 	return out
 }
 
+// ConnectionClientResolver resolves the proxy/relay HTTP client for a stored
+// connection so background OAuth refreshes leave from the same egress as chat.
+type ConnectionClientResolver func(conn *models.ProviderConnection) (*http.Client, error)
+
 // StartBackgroundRefresh launches the proactive OAuth token refresh loop
 // (upstream backgroundTokenRefresh.js parity). Safe to call multiple times.
 // Fail-open: per-connection and per-tick failures are logged, never fatal.
-func StartBackgroundRefresh(ctx context.Context, repo *db.Repo) {
+func StartBackgroundRefresh(ctx context.Context, repo *db.Repo, resolvers ...ConnectionClientResolver) {
 	bgMu.Lock()
 	if bgStarted {
 		bgMu.Unlock()
@@ -106,6 +110,10 @@ func StartBackgroundRefresh(ctx context.Context, repo *db.Repo) {
 	}
 	bgStarted = true
 	bgMu.Unlock()
+	var clientResolver ConnectionClientResolver
+	if len(resolvers) > 0 {
+		clientResolver = resolvers[0]
+	}
 
 	go func() {
 		select {
@@ -117,13 +125,13 @@ func StartBackgroundRefresh(ctx context.Context, repo *db.Repo) {
 		ticker := time.NewTicker(backgroundRefreshInterval)
 		defer ticker.Stop()
 
-		runBackgroundRefreshTick(ctx, repo)
+		runBackgroundRefreshTick(ctx, repo, clientResolver)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runBackgroundRefreshTick(ctx, repo)
+				runBackgroundRefreshTick(ctx, repo, clientResolver)
 			}
 		}
 	}()
@@ -131,9 +139,13 @@ func StartBackgroundRefresh(ctx context.Context, repo *db.Repo) {
 
 // runBackgroundRefreshTick refreshes every due connection, sequentially with
 // inter-account delays (upstream parity: Google accounts spaced 12s + jitter).
-func runBackgroundRefreshTick(ctx context.Context, repo *db.Repo) {
+func runBackgroundRefreshTick(ctx context.Context, repo *db.Repo, resolvers ...ConnectionClientResolver) {
 	if repo == nil {
 		return
+	}
+	var clientResolver ConnectionClientResolver
+	if len(resolvers) > 0 {
+		clientResolver = resolvers[0]
 	}
 	conns, err := repo.GetProviderConnections("", true)
 	if err != nil {
@@ -141,9 +153,15 @@ func runBackgroundRefreshTick(ctx context.Context, repo *db.Repo) {
 		return
 	}
 
+	connByID := make(map[string]*models.ProviderConnection, len(conns))
+	for _, conn := range conns {
+		if conn != nil && conn.ID != "" {
+			connByID[conn.ID] = conn
+		}
+	}
 	due := SelectConnectionsNeedingRefresh(conns, time.Now())
 	for i, c := range due {
-		refreshBackgroundConnection(ctx, repo, c)
+		refreshBackgroundConnection(ctx, repo, c, connByID[c.ID], clientResolver)
 		if i < len(due)-1 {
 			delay := backgroundNormalDelay
 			if sensitiveProviders[c.Provider] {
@@ -160,9 +178,22 @@ func runBackgroundRefreshTick(ctx context.Context, repo *db.Repo) {
 
 // refreshBackgroundConnection refreshes one due connection and persists the
 // result back to the row (fail-open: errors only logged).
-func refreshBackgroundConnection(ctx context.Context, repo *db.Repo, c ConnectionNeedingRefresh) {
-	result, err := Refresh(ctx, &Params{
-		Client:               &http.Client{Timeout: 15 * time.Second},
+func refreshBackgroundConnection(ctx context.Context, repo *db.Repo, c ConnectionNeedingRefresh, storedConn *models.ProviderConnection, resolvers ...ConnectionClientResolver) {
+	refreshClient := &http.Client{Timeout: 15 * time.Second}
+	if len(resolvers) > 0 && resolvers[0] != nil && storedConn != nil {
+		resolved, rerr := resolvers[0](storedConn)
+		if rerr != nil {
+			log.Printf("[BG_TOKEN_REFRESH] proxy unavailable conn=%s provider=%s: %v", c.ID, c.Provider, rerr)
+			return
+		}
+		if resolved != nil {
+			refreshClient = resolved
+		}
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	result, err := Refresh(refreshCtx, &Params{
+		Client:               refreshClient,
 		Provider:             c.Provider,
 		RefreshToken:         c.RefreshToken,
 		AccessToken:          c.AccessToken,
@@ -177,7 +208,7 @@ func refreshBackgroundConnection(ctx context.Context, repo *db.Repo, c Connectio
 		// only the 401 let a dead minimax grant refresh every 5-minute tick
 		// forever (and each retry re-parked for 5 minutes, never surfacing
 		// reauth_required with the growing backoff).
-		if providers.IsRefreshGrantDead(err) {
+		if repo != nil && providers.IsRefreshGrantDead(err) {
 			status := http.StatusUnauthorized
 			var refreshErr *providers.OAuthRefreshError
 			if errors.As(err, &refreshErr) && refreshErr.Status != 0 {
@@ -189,6 +220,9 @@ func refreshBackgroundConnection(ctx context.Context, repo *db.Repo, c Connectio
 				log.Printf("[BG_TOKEN_REFRESH] parked conn=%s until=%s failures=%d", c.ID, until.Format(time.RFC3339), failures)
 			}
 		}
+		return
+	}
+	if repo == nil {
 		return
 	}
 

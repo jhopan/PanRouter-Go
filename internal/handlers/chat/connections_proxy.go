@@ -1,13 +1,16 @@
 package chat
 
 import (
+	json "encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"panrouter/proxy/internal/log"
+	"panrouter/proxy/internal/models"
 	internalproxy "panrouter/proxy/internal/proxy"
 )
 
@@ -58,6 +61,33 @@ func logProxyOnce(poolID, proxyURLStr, proxyType string) {
 // which is the one thing the assignment exists to prevent.
 func (h *ChatHandler) GetClientForConnection(connData *ConnectionData) (*http.Client, error) {
 	return h.getClientForConnection(connData)
+}
+
+// ResolveClientForStoredConnection returns the HTTP client configured for a
+// stored connection row (per-connection pool, provider-level pool fallback,
+// edge relay, or legacy proxy URL), matching chat routing. When h.Repo is nil,
+// pool lookups are skipped so Repo-less tests keep working.
+func (h *ChatHandler) ResolveClientForStoredConnection(conn *models.ProviderConnection) (*http.Client, error) {
+	if conn == nil {
+		return h.Client, nil
+	}
+	var connData ConnectionData
+	if conn.Data != "" {
+		if err := json.Unmarshal([]byte(conn.Data), &connData); err != nil {
+			return nil, fmt.Errorf("parse connection data: %w", err)
+		}
+	}
+	if connData.ProxyPoolID == "" {
+		if poolID, ok := connData.ProviderSpecificData["proxyPoolId"].(string); ok && poolID != "" && poolID != "__none__" {
+			connData.ProxyPoolID = poolID
+		}
+	}
+	if h.Repo != nil {
+		h.applyProviderProxyPool(&connData, conn.Provider)
+	} else {
+		connData.ProxyPoolID = ""
+	}
+	return h.getClientForConnection(&connData)
 }
 
 func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Client, error) {
@@ -211,9 +241,13 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 		}
 
 		baseTransport := internalproxy.NewSafeTransportForProxy(parsedURL.String())
+		var timeout time.Duration
+		if h.Client != nil {
+			timeout = h.Client.Timeout
+		}
 		client = &http.Client{
 			Transport: baseTransport,
-			Timeout:   h.Client.Timeout,
+			Timeout:   timeout,
 		}
 		if strictProxy {
 			// The marker travels with the client, so every caller that dials a

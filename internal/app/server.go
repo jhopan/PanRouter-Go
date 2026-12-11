@@ -116,7 +116,7 @@ func ProvideServer(p ServerParams) *http.Server {
 
 			catalogPath := filepath.Join(filepath.Dir(p.Config.DatabasePath), "model-catalog.json")
 			providers.StartBackgroundCatalogSync(shutdown.Context(), nil, catalogPath)
-			oauth.StartBackgroundRefresh(shutdown.Context(), p.Repo)
+			oauth.StartBackgroundRefresh(shutdown.Context(), p.Repo, p.ChatHandler.ResolveClientForStoredConnection)
 			db.StartRetentionLoop(shutdown.Context(), p.Repo, db.DefaultRequestDetailRetention)
 			// The Gemini Web session cookie is renewed by the site every few
 			// minutes, and the renewed value is what keeps a signed-in

@@ -230,7 +230,7 @@ func (h *DashboardHandler) runUsageRefresh(ctx context.Context, conn *models.Pro
 		}
 	}
 	creds = h.adoptStoredUsageCredentials(ctx, conn, creds)
-	result, err := h.refreshUsageCredentials(ctx, conn, creds, nil)
+	result, err := h.refreshUsageCredentials(ctx, conn, creds, usageClientFromContext(ctx))
 	if err != nil {
 		h.markDeadGrant(conn, err)
 		return usageRefreshOutcome{attempted: true, err: err}
@@ -246,6 +246,10 @@ func (h *DashboardHandler) runUsageRefresh(ctx context.Context, conn *models.Pro
 func (h *DashboardHandler) refreshUsageCredentials(ctx context.Context, conn *models.ProviderConnection, creds usageCredentials, client *http.Client) (*oauth.TokenResult, error) {
 	if client == nil {
 		client = &http.Client{Timeout: usageHTTPTimeout}
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, usageHTTPTimeout)
+		defer cancel()
 	}
 	psd, _ := creds.raw["providerSpecificData"].(map[string]any)
 	result, err := oauth.Refresh(ctx, &oauth.Params{

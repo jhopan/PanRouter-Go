@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -85,5 +86,42 @@ func TestRefreshKiroRejectsInvalidRegion(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid region") {
 		t.Errorf("expected invalid region error, got %v", err)
+	}
+}
+
+func TestRefreshBackgroundConnection_UsesClientResolver(t *testing.T) {
+	var calledWithCustom bool
+	customClient := &http.Client{Timeout: 7 * time.Second}
+
+	prev := Get("antigravity")
+	Register("antigravity", func(ctx context.Context, p *Params) (*TokenResult, error) {
+		calledWithCustom = (p.Client == customClient)
+		return &TokenResult{AccessToken: "fresh", ExpiresIn: 3600}, nil
+	})
+	t.Cleanup(func() {
+		if prev != nil {
+			Register("antigravity", prev)
+		} else {
+			Unregister("antigravity")
+		}
+	})
+
+	conn := &models.ProviderConnection{ID: "bg-ag-1", Provider: "antigravity", AuthType: "oauth"}
+	c := ConnectionNeedingRefresh{ID: "bg-ag-1", Provider: "antigravity", RefreshToken: "rt-1"}
+
+	// When resolver returns an error (e.g. inactive strict pool), refresh must not run.
+	refreshBackgroundConnection(context.Background(), nil, c, conn, func(*models.ProviderConnection) (*http.Client, error) {
+		return nil, context.DeadlineExceeded
+	})
+	if calledWithCustom {
+		t.Fatal("refresher called despite resolver error")
+	}
+
+	// When resolver returns customClient, refresher must receive it.
+	refreshBackgroundConnection(context.Background(), nil, c, conn, func(*models.ProviderConnection) (*http.Client, error) {
+		return customClient, nil
+	})
+	if !calledWithCustom {
+		t.Fatal("refresher did not receive resolved custom client")
 	}
 }
