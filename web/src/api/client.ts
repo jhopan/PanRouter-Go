@@ -2551,6 +2551,15 @@ export const api = {
       { signal },
     )
   },
+  // "Check & release": read the provider's live quota and lift the local block
+  // when the provider is serving the account again. The server verifies first,
+  // so the button cannot force a request against an exhausted account — a
+  // refusal comes back as a reason with released: false.
+  checkReleaseUsage: (connectionId: string): Promise<{ released: boolean; reason: string }> =>
+    request<{ released: boolean; reason: string }>(
+      `/api/usage/${encodeURIComponent(connectionId)}/check-release`,
+      { method: 'POST' },
+    ),
   // Codex reset credits. The list is fetched when the user opens the chooser
   // rather than with the quota poll, so the button stays cheap until it is used.
   listCodexResetCredits: (connectionId: string) =>

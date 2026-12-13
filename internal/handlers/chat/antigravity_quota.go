@@ -117,6 +117,38 @@ func applyActiveStrikeBlocks(connectionID string, quotas map[string]AntigravityM
 	return quotas
 }
 
+// ClearAntigravityConnectionQuota forgets one connection's cached quota rows,
+// roster and strike blocks. The dashboard's "check & release" has just read a
+// healthy quota straight from Google, and the in-memory rows are what the
+// selector skips on (`reason=quota cache`) — leaving them behind would make the
+// button report success while the account stayed parked until the reset date.
+func ClearAntigravityConnectionQuota(connectionID string) {
+	if connectionID == "" {
+		return
+	}
+	agQuotaMu.Lock()
+	delete(agQuotaCache, connectionID)
+	delete(agLastRefreshAt, connectionID)
+	agQuotaMu.Unlock()
+
+	agRosterMu.Lock()
+	delete(agRosterCache, connectionID)
+	agRosterMu.Unlock()
+
+	agStrikeMu.Lock()
+	for key := range agStrikeBlocks {
+		if strings.HasPrefix(key, connectionID+"|") {
+			delete(agStrikeBlocks, key)
+		}
+	}
+	for key := range agStrikes {
+		if strings.HasPrefix(key, connectionID+"|") {
+			delete(agStrikes, key)
+		}
+	}
+	agStrikeMu.Unlock()
+}
+
 // ClearAntigravityQuotaCache resets the in-memory cache (primarily for unit tests).
 func ClearAntigravityQuotaCache() {
 	agQuotaMu.Lock()

@@ -147,6 +147,10 @@ func (h *DashboardHandler) checkAndRelease(ctx context.Context, conn *models.Pro
 		// (upstream clearAntigravityIneligible on this path), then the
 		// connection's blocks.
 		chat.ClearAntigravityIneligible(conn.ID)
+		// The quota cache is the block the selector logs as "quota cache": it
+		// holds the rows the last reading marked spent, so a verified-healthy
+		// read is not enough on its own — the cached rows have to go with it.
+		chat.ClearAntigravityConnectionQuota(conn.ID)
 		if err := h.Repo.ReleaseConnectionBlocks(conn.ID); err != nil {
 			return releaseResult{}, err
 		}

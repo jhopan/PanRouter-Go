@@ -109,6 +109,7 @@
   let connectionsLoading = $state(true)
   let deletingId = $state<string | null>(null)
   let togglingId = $state<string | null>(null)
+  let checkingReleaseId = $state<string | null>(null)
   let bulkToggling = $state(false)
 
   // Filters
@@ -728,6 +729,33 @@
   async function refreshProvider(connectionId: string, provider: string): Promise<void> {
     await fetchQuota(connectionId, provider, { force: true })
     lastUpdated = new Date()
+  }
+
+  // "Check & release": the server re-reads the provider's live quota and lifts
+  // the local block only when the account is really serving again. A refusal
+  // (still exhausted, still needs verification) is reported on the row instead
+  // of silently refreshing, which is how the operator learns the account needs
+  // a browser re-verification rather than more waiting.
+  async function handleCheckRelease(conn: ProviderConnection): Promise<void> {
+    if (checkingReleaseId) return
+    checkingReleaseId = conn.id
+    quotaErrors = { ...quotaErrors, [conn.id]: '' }
+    try {
+      const result = await api.checkReleaseUsage(conn.id)
+      if (!result.released) {
+        quotaErrors = {
+          ...quotaErrors,
+          [conn.id]: result.reason || 'The account is still blocked',
+        }
+      }
+      await fetchQuota(conn.id, conn.provider, { force: true })
+      lastUpdated = new Date()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      quotaErrors = { ...quotaErrors, [conn.id]: message || 'Failed to check the account' }
+    } finally {
+      checkingReleaseId = null
+    }
   }
 
   async function refreshAll(force = false): Promise<void> {
@@ -1503,6 +1531,23 @@
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                   </button>
                 {/if}
+
+                <!-- Check & release: re-read the live quota and unlock the
+                     account when the provider is serving it again. -->
+                <button
+                  type="button"
+                  onclick={() => handleCheckRelease(conn)}
+                  disabled={isLoading || rowBusy || checkingReleaseId === conn.id}
+                  aria-label="Check and release"
+                  title="Check & release: read the live quota and unlock the account if the provider is serving it again"
+                  class="flex h-8 w-8 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface-3 hover:text-text-main disabled:opacity-50 cursor-pointer"
+                >
+                  <span
+                    class="material-symbols-outlined text-[18px] {checkingReleaseId === conn.id
+                      ? 'animate-spin'
+                      : ''}">lock_open</span
+                  >
+                </button>
 
                 <!-- Refresh quota -->
                 <button

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"panrouter/proxy/internal/db"
+	"panrouter/proxy/internal/handlers/chat"
 	"panrouter/proxy/internal/proxy/oauth"
 )
 
@@ -490,5 +491,74 @@ func TestHandleGetConnectionUsage_AndCheckRelease_RouteViaProxyPool(t *testing.T
 	mu.Unlock()
 	if after != before {
 		t.Errorf("inactive pool leaked %d upstream call(s)", after-before)
+	}
+}
+
+// TestCheckReleaseClearsTheAntigravityQuotaCache pins what the dashboard's
+// "check & release" has to undo: the in-memory quota/roster/strike rows the
+// selector logs as "quota cache". A healthy live read that leaves those rows
+// behind reports success on the button while the account stays parked until
+// its reset date.
+func TestCheckReleaseClearsTheAntigravityQuotaCache(t *testing.T) {
+	fastQuotaGate(t)
+	chat.ClearAntigravityQuotaCache()
+	t.Cleanup(chat.ClearAntigravityQuotaCache)
+	chat.ClearAntigravityIneligibleCache()
+	t.Cleanup(chat.ClearAntigravityIneligibleCache)
+
+	// Healthy account: no ineligibleTiers, quota reported, no error message.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","allowedTiers":[{"id":"standard-tier","isDefault":true}],"currentTier":{"name":"Free"}}`))
+		case "/v1internal:fetchAvailableModels":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"models":{"gemini-3.8-flash-tiered":{"displayName":"Gemini 3.8 Flash","quotaInfo":{"remainingFraction":0.75,"resetTime":"2026-12-20T00:00:00Z"}}}}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.75,"resetTime":"2026-12-20T00:00:00Z"}]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	prevDash, prevDaily := antigravityDashboardBaseURL, antigravityDailyBaseURL
+	antigravityDashboardBaseURL, antigravityDailyBaseURL = srv.URL, srv.URL
+	t.Cleanup(func() {
+		antigravityDashboardBaseURL, antigravityDailyBaseURL = prevDash, prevDaily
+	})
+
+	repo, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	const connID = "ag-cache-release"
+	const model = "gemini-3.8-flash-tiered"
+	if err := repo.CreateProviderConnectionFull(
+		connID, "antigravity", "oauth", connID, nil, `{"accessToken":"tok","projectId":"proj-1"}`,
+	); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	// Park the account the way a spent-bucket reading does.
+	chat.BlockAntigravityModelUntil(connID, model, time.Now().UTC().Add(48*time.Hour))
+	if !chat.IsAntigravityModelBlocked(connID, model) {
+		t.Fatal("precondition: the account should be parked in the quota cache")
+	}
+
+	router := setupTestRouter(repo)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/usage/"+connID+"/check-release", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("check-release status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"released":true`) {
+		t.Fatalf("check-release did not release a healthy account: %s", rec.Body.String())
+	}
+	if chat.IsAntigravityModelBlocked(connID, model) {
+		t.Error("the quota cache still parks the account after a healthy check & release")
 	}
 }
