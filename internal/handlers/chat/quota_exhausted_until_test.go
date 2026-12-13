@@ -228,3 +228,76 @@ func TestServedRequestClearsTheQuotaPark(t *testing.T) {
 		t.Errorf("the account is still parked until %s after being served", until)
 	}
 }
+
+// TokenHarbor now answers 429 `free_tier_limit_reached` ("Free allowance isn't
+// available for this account at the moment...") once an account's free tier is
+// spent, with no reset window. Mark it exhausted and deactivate it (`isActive = 0`),
+// while keeping rolling 7-day accounts and 402 paid-model refusals active.
+func TestTokenharborFreeTierLimitReachedDeactivatesConnection(t *testing.T) {
+	const limitBody = `{"error":{"message":"Free allowance isn't available for this account at the moment. Paid models still work — add balance or get a Pass to continue. https://tokenharbor.ai/dashboard/billing","type":"free_tier_limit_reached","code":"free_tier_limit_reached"}}`
+	srv := refuseWith(t, http.StatusTooManyRequests, limitBody)
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	seedConnDB(t, database, "tokenharbor", "conn-th-spent", "sk-th", srv.URL)
+	h := NewChatHandler(db.NewRepo(database))
+
+	reqBody := []byte(`{"model":"mimo-v2.6-flash:free","messages":[{"role":"user","content":"hi"}]}`)
+	if err := h.handleAccountFallback(context.Background(), httptest.NewRecorder(), "tokenharbor", "mimo-v2.6-flash:free", "", reqBody, false, false, "/v1/chat/completions"); err == nil {
+		t.Fatal("expected the free_tier_limit_reached 429 to surface as an error")
+	}
+
+	var isActive int
+	if err := database.QueryRow(`SELECT isActive FROM providerConnections WHERE id = ?`, "conn-th-spent").Scan(&isActive); err != nil {
+		t.Fatalf("read isActive: %v", err)
+	}
+	if isActive != 0 {
+		t.Errorf("isActive = %d, want 0 (deactivated after free_tier_limit_reached)", isActive)
+	}
+	_, stored := quotaParkedConn(t, database, "conn-th-spent")
+	if stored["quotaExhaustedUntil"] == nil {
+		t.Errorf("expected quotaExhaustedUntil to be set: %v", stored)
+	}
+	if code, ok := stored["errorCode"].(float64); !ok || int(code) != http.StatusTooManyRequests {
+		t.Errorf("errorCode = %v, want 429", stored["errorCode"])
+	}
+}
+
+func TestTokenharborRollingAndPaidRefusalsKeepConnectionActive(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "rolling 7-day allowance with explicit reset stays active",
+			status: http.StatusTooManyRequests,
+			body:   allowanceBodyAt(time.Now().UTC().Add(48 * time.Hour)),
+		},
+		{
+			name:   "402 paid-model refusal keeps free tier active",
+			status: http.StatusPaymentRequired,
+			body:   `{"error":{"message":"No active plan was found on this account and the wallet balance can't cover this model"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := refuseWith(t, tc.status, tc.body)
+			database, cleanup := setupChatTestDB(t)
+			defer cleanup()
+			seedConnDB(t, database, "tokenharbor", "conn-th-keep", "sk-th", srv.URL)
+			h := NewChatHandler(db.NewRepo(database))
+
+			reqBody := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"hi"}]}`)
+			_ = h.handleAccountFallback(context.Background(), httptest.NewRecorder(), "tokenharbor", "grok-4.7", "", reqBody, false, false, "/v1/chat/completions")
+
+			var isActive int
+			if err := database.QueryRow(`SELECT isActive FROM providerConnections WHERE id = ?`, "conn-th-keep").Scan(&isActive); err != nil {
+				t.Fatalf("read isActive: %v", err)
+			}
+			if isActive != 1 {
+				t.Errorf("isActive = %d, want 1", isActive)
+			}
+		})
+	}
+}

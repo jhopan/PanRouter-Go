@@ -257,6 +257,10 @@ var ErrorRules = []ErrorRule{
 	// the spent account was re-dialled all window. The allowance is spent for
 	// days, which is what this cooldown family is for.
 	{Text: "free allowance", CooldownMs: QuotaExhaustedCooldownMs, Quota: true},
+	// TokenHarbor stopped rolling some free accounts and now answers 429
+	// `free_tier_limit_reached` ("Free allowance isn't available for this
+	// account at the moment..."). Classify as quota regardless of message edits.
+	{Provider: "tokenharbor", Text: "free_tier_limit_reached", CooldownMs: QuotaExhaustedCooldownMs, Quota: true},
 	// Kiro's monthly cap refuses EVERY model on the account, and its body names
 	// no reset of its own — the account comes back at nextDateReset. Classifying
 	// it quota-class is what lets the park read that date from the usage API and

@@ -238,6 +238,25 @@ func isTokenharborAllowance(statusCode int, provider string, body []byte) bool {
 	return strings.Contains(strings.ToLower(string(body)), tokenharborAllowanceMarker)
 }
 
+// isTokenharborFreeAllowanceUnavailable reports whether Token Harbor rejected the
+// account's free allowance with no reset window (`free_tier_limit_reached` /
+// "Free allowance isn't available"), meaning the free allowance is exhausted
+// rather than on a timed 7-day rolling reset (measured live 2026-12-13).
+func isTokenharborFreeAllowanceUnavailable(statusCode int, provider string, body []byte) bool {
+	if providers.ResolveAlias(provider) != "tokenharbor" {
+		return false
+	}
+	if statusCode != http.StatusTooManyRequests && statusCode != http.StatusPaymentRequired && statusCode != http.StatusForbidden {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	if !strings.Contains(lower, "free_tier_limit_reached") && !strings.Contains(lower, "free allowance isn't available") {
+		return false
+	}
+	_, hasReset := tokenharborResetAt(statusCode, provider, body, time.Now().UTC())
+	return !hasReset
+}
+
 // tokenharborParkDuration returns how long a Token Harbor free-allowance 429
 // parks the account, or ok=false for every other provider, status and body.
 //
@@ -449,6 +468,13 @@ func (h *ChatHandler) parkQuotaExhausted(connID string, ue *upstreamError, provi
 	}
 	if err := h.Repo.LockConnectionQuotaExhausted(connID, until, cls.NewBackoffLevel, ue.StatusCode); err != nil {
 		log.Warn("chat", "quota park failed", "conn", connID, "provider", provider, "error", err)
+	}
+	if isTokenharborFreeAllowanceUnavailable(ue.StatusCode, provider, ue.Body) {
+		if derr := h.Repo.SetConnectionStatus(connID, false); derr != nil {
+			log.Warn("chat", "deactivate tokenharbor connection failed", "conn", connID, "error", derr)
+		} else {
+			log.Warn("chat", "tokenharbor free allowance unavailable — deactivated connection", "conn", connID)
+		}
 	}
 	return true
 }
