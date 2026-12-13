@@ -94,3 +94,41 @@ func TestZedJSONLToSSEKeepsBlankPayloadOut(t *testing.T) {
 		t.Errorf("data: frames = %d, want 2\n%s", n, string(got))
 	}
 }
+
+func TestZedJSONLToSSEUnwrapsZedEnvelope(t *testing.T) {
+	// Real cloud.zed.dev/completions responses wrap every provider chunk inside
+	// {"event": ...} and emit {"status": ...} frames alongside them.
+	input := strings.Join([]string{
+		`{"status":"queued"}`,
+		`{"status":"started"}`,
+		`{"event":{"type":"response.output_text.delta","delta":"OK"}}`,
+		`{"status":"keep_alive"}`,
+		`{"event":{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}}`,
+		`{"status":"stream_ended"}`,
+	}, "\n")
+
+	out := string(readAllFramed([]byte(input)))
+	if strings.Contains(out, `"queued"`) || strings.Contains(out, `"started"`) || strings.Contains(out, `"keep_alive"`) {
+		t.Errorf("transient status leaked into SSE output:\n%s", out)
+	}
+	if strings.Contains(out, `{"event":`) {
+		t.Errorf("outer {\"event\":...} wrapper was not stripped:\n%s", out)
+	}
+	if !strings.Contains(out, `data: {"type":"response.output_text.delta","delta":"OK"}`) {
+		t.Errorf("missing unwrapped delta event:\n%s", out)
+	}
+	if !strings.Contains(out, `data: {"type":"response.completed"`) {
+		t.Errorf("missing unwrapped completed event:\n%s", out)
+	}
+	if !strings.Contains(out, "data: [DONE]\n\n") {
+		t.Errorf("stream_ended did not produce [DONE]:\n%s", out)
+	}
+}
+
+func TestZedJSONLToSSESurfacesFailedStatus(t *testing.T) {
+	input := `{"status":{"failed":{"code":"unknown","message":"Unsupported parameter: 'temperature' is not supported with this model."}}}` + "\n"
+	out := string(readAllFramed([]byte(input)))
+	if !strings.Contains(out, `"type":"error"`) || !strings.Contains(out, "Unsupported parameter") {
+		t.Errorf("failed status did not map to error frame:\n%s", out)
+	}
+}

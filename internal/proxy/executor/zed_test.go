@@ -738,3 +738,96 @@ data: {"type":"response.completed","response":{"id":"resp_2","model":"gpt-5.6-lu
 		t.Errorf("client did not receive the text delta:\n%s", out)
 	}
 }
+
+// TestForwardZedWrappedJSONLOpenAILuna reproduces the live cloud.zed.dev
+// wire format for gpt-5.6-luna and gpt-6-luna: HTTP 200 JSONL with each
+// OpenAI Responses event wrapped inside {"event": ...}, tested for both
+// streaming and non-streaming callers.
+func TestForwardZedWrappedJSONLOpenAILuna(t *testing.T) {
+	for _, model := range []string{"gpt-5.6-luna", "gpt-6-luna"} {
+		for _, stream := range []bool{true, false} {
+			wrapped := strings.Join([]string{
+				`{"event":{"type":"response.created","response":{"id":"resp_luna","status":"in_progress"}}}`,
+				`{"event":{"type":"response.output_text.delta","delta":"OK"}}`,
+				`{"event":{"type":"response.completed","response":{"id":"resp_luna","model":"` + model + `","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}}`,
+			}, "\n") + "\n"
+
+			probe := newZedProbe(t, func(w http.ResponseWriter, _ int) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(wrapped))
+			})
+			blob, connData := zedTestCreds("luna-" + model)
+
+			rec := httptest.NewRecorder()
+			req := &Request{
+				Ctx:       context.Background(),
+				Client:    probe.srv.Client(),
+				Config:    probe.config(),
+				APIKey:    blob,
+				Body:      []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`),
+				IsStream:  stream,
+				ConnData:  connData,
+				ModelName: model,
+				StartTime: time.Now(),
+			}
+			if err := ForwardZed(rec, req); err != nil {
+				t.Fatalf("%s stream=%v ForwardZed failed: %v", model, stream, err)
+			}
+			out := rec.Body.String()
+			if !strings.Contains(out, "OK") {
+				t.Errorf("%s stream=%v missing assistant content 'OK':\n%s", model, stream, out)
+			}
+		}
+	}
+}
+
+// TestForwardZedFailedStatusSurfacesReason pins that a {"status":{"failed":...}}
+// line surfaces the provider's message instead of a generic 502 no-chunk error.
+func TestForwardZedFailedStatusSurfacesReason(t *testing.T) {
+	probe := newZedProbe(t, func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":{"failed":{"code":"unknown","message":"model rejected"}}}` + "\n"))
+	})
+	blob, connData := zedTestCreds("failed-status")
+
+	rec := httptest.NewRecorder()
+	req := &Request{
+		Ctx:       context.Background(),
+		Client:    probe.srv.Client(),
+		Config:    probe.config(),
+		APIKey:    blob,
+		Body:      []byte(`{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}`),
+		IsStream:  false,
+		ConnData:  connData,
+		ModelName: "gpt-6-luna",
+		StartTime: time.Now(),
+	}
+	err := ForwardZed(rec, req)
+	if err == nil || !strings.Contains(err.Error(), "model rejected") {
+		t.Fatalf("ForwardZed err = %v, want 'model rejected'", err)
+	}
+}
+
+func TestBuildZedCompletionBodyOpenAIReasoningOmitsSampling(t *testing.T) {
+	request := `{"model":"gpt-6-luna","reasoning_effort":"medium","temperature":0.7,"top_p":0.9,
+	 "messages":[{"role":"user","content":"hi"}]}`
+	body, err := BuildZedCompletionBody([]byte(request), ZedWireModel{Provider: "open_ai", Model: "gpt-6-luna"}, "")
+	if err != nil {
+		t.Fatalf("BuildZedCompletionBody: %v", err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	inner, _ := envelope["provider_request"].(map[string]any)
+	reasoning, _ := inner["reasoning"].(map[string]any)
+	if reasoning["effort"] != "medium" {
+		t.Errorf("reasoning = %v, want {effort: medium}", inner["reasoning"])
+	}
+	if _, has := inner["temperature"]; has {
+		t.Errorf("temperature should be omitted when reasoning is active, got %v", inner["temperature"])
+	}
+	if _, has := inner["top_p"]; has {
+		t.Errorf("top_p should be omitted when reasoning is active, got %v", inner["top_p"])
+	}
+}

@@ -16,16 +16,28 @@ package executor
 import (
 	"bufio"
 	"bytes"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"io"
+	"strings"
 )
 
-// zedJSONLToSSE rewrites a JSON Lines stream as SSE.
+// zedStreamEnvelope is one JSON line from cloud.zed.dev/completions: Zed wraps
+// provider-native chunks under {"event": <chunk>} and stream lifecycle/errors
+// under {"status": <status>}.
+type zedStreamEnvelope struct {
+	Event  jsontext.Value `json:"event"`
+	Status jsontext.Value `json:"status"`
+}
+
+// zedJSONLToSSE rewrites a Zed Cloud JSON Lines stream into SSE frames.
 //
-// Every non-empty line becomes one "data: <line>\n\n" event. A line that is
-// already an SSE "data:" or "event:" line is passed through untouched, so a
-// server that switches to real SSE keeps working. A line that is neither is
-// dropped rather than forwarded: the translators parse the payload as JSON,
-// and a malformed line would abort the whole turn.
+// cloud.zed.dev/completions wraps each provider-native event in {"event": ...}
+// and sends lifecycle/error frames in {"status": ...}. This adapter unwraps
+// {"event": ...} verbatim (zero re-encoding of the inner payload), maps
+// {"status":"stream_ended"} to [DONE] and {"status":{"failed":...}} to a
+// provider error event, and skips transient status frames (queued/started/
+// keep_alive). Unwrapped JSON lines and plain SSE frames pass through intact.
 func zedJSONLToSSE(r io.Reader) io.Reader {
 	pr, pw := io.Pipe()
 	go func() {
@@ -40,18 +52,10 @@ func zedJSONLToSSE(r io.Reader) io.Reader {
 			if len(line) == 0 {
 				continue
 			}
-			frame := make([]byte, 0, len(line)+8)
-			if bytes.HasPrefix(line, []byte("data:")) || bytes.HasPrefix(line, []byte("event:")) {
-				// Already SSE framing: keep the event, and terminate it.
-				frame = append(frame, line...)
-			} else {
-				if line[0] != '{' && line[0] != '[' {
-					continue
-				}
-				frame = append(frame, "data: "...)
-				frame = append(frame, line...)
+			frame, ok := formatZedSSEFrame(line)
+			if !ok {
+				continue
 			}
-			frame = append(frame, '\n', '\n')
 			if _, err := pw.Write(frame); err != nil {
 				return
 			}
@@ -59,6 +63,113 @@ func zedJSONLToSSE(r io.Reader) io.Reader {
 		_ = pw.CloseWithError(scanner.Err())
 	}()
 	return pr
+}
+
+// formatZedSSEFrame converts one trimmed line from Zed into an SSE frame,
+// returning ok=false when the line should be skipped (transient status or
+// malformed non-JSON line).
+func formatZedSSEFrame(line []byte) ([]byte, bool) {
+	if bytes.HasPrefix(line, []byte("event:")) {
+		frame := make([]byte, 0, len(line)+2)
+		frame = append(frame, line...)
+		frame = append(frame, '\n', '\n')
+		return frame, true
+	}
+	if bytes.HasPrefix(line, []byte("data:")) {
+		raw := bytes.TrimSpace(line[len("data:"):])
+		if len(raw) > 0 && raw[0] == '{' {
+			return formatZedJSONPayload(raw)
+		}
+		frame := make([]byte, 0, len(line)+2)
+		frame = append(frame, line...)
+		frame = append(frame, '\n', '\n')
+		return frame, true
+	}
+	if line[0] != '{' && line[0] != '[' {
+		return nil, false
+	}
+	return formatZedJSONPayload(line)
+}
+
+func formatZedJSONPayload(raw []byte) ([]byte, bool) {
+	if raw[0] == '{' {
+		var env zedStreamEnvelope
+		if err := json.Unmarshal(raw, &env); err == nil {
+			if ev := bytes.TrimSpace(env.Event); len(ev) > 0 && !bytes.Equal(ev, []byte("null")) {
+				return sseDataFrame(ev), true
+			}
+			if st := bytes.TrimSpace(env.Status); len(st) > 0 && !bytes.Equal(st, []byte("null")) {
+				return formatZedStatusFrame(st)
+			}
+		}
+	}
+	return sseDataFrame(raw), true
+}
+
+func sseDataFrame(payload []byte) []byte {
+	frame := make([]byte, 0, len(payload)+8)
+	frame = append(frame, "data: "...)
+	frame = append(frame, payload...)
+	frame = append(frame, '\n', '\n')
+	return frame
+}
+
+// formatZedStatusFrame translates Zed {"status": ...} frames: stream_ended ->
+// [DONE], failed -> standard {"type":"error",...} frame so upstream error
+// messages surface cleanly, and queued/started/keep_alive -> skipped.
+func formatZedStatusFrame(raw []byte) ([]byte, bool) {
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		if str == "stream_ended" {
+			return sseDataFrame([]byte("[DONE]")), true
+		}
+		return nil, false
+	}
+	var obj map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, false
+	}
+	if _, ended := obj["stream_ended"]; ended {
+		return sseDataFrame([]byte("[DONE]")), true
+	}
+	var typ string
+	_ = json.Unmarshal(obj["type"], &typ)
+	if typ == "stream_ended" {
+		return sseDataFrame([]byte("[DONE]")), true
+	}
+	var failedRaw jsontext.Value
+	if f, ok := obj["failed"]; ok {
+		failedRaw = f
+	} else if typ == "failed" {
+		failedRaw = raw
+	}
+	if len(failedRaw) == 0 {
+		return nil, false
+	}
+	msg := extractZedFailureMessage(failedRaw)
+	errPayload, err := json.Marshal(map[string]any{
+		"type":  "error",
+		"error": map[string]any{"message": msg, "type": "upstream_error"},
+	})
+	if err != nil {
+		return nil, false
+	}
+	return sseDataFrame(errPayload), true
+}
+
+func extractZedFailureMessage(raw []byte) string {
+	var fields struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Code    string `json:"code"`
+	}
+	_ = json.Unmarshal(raw, &fields)
+	for _, cand := range []string{fields.Message, fields.Error, fields.Code} {
+		if s := strings.TrimSpace(cand); s != "" {
+			return s
+		}
+	}
+	return "zed completion failed"
 }
 
 // zedLooksLikeJSONL reports whether a body is a JSON Lines stream rather than

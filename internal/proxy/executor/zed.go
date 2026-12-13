@@ -314,12 +314,32 @@ func zedResponsesProviderRequest(openAIBody []byte, model string) (map[string]an
 	if tools := zedAsSlice(src["tools"]); len(tools) > 0 {
 		body["tools"] = zedResponsesTools(tools)
 	}
-	for _, key := range []string{"temperature", "top_p"} {
-		if v, ok := src[key]; ok && v != nil {
-			body[key] = v
+	if r, ok := src["reasoning"].(map[string]any); ok && len(r) > 0 {
+		body["reasoning"] = r
+	} else if eff := strings.TrimSpace(zedAsString(src["reasoning_effort"])); eff != "" {
+		body["reasoning"] = map[string]any{"effort": eff}
+	}
+	// cloud.zed.dev OpenAI reasoning models (gpt-5.6-luna, gpt-6-luna) reject
+	// temperature and top_p whenever reasoning is active (verified live
+	// 2026-12-14: "Unsupported parameter: 'temperature' is not supported
+	// with this model"). Only forward sampling knobs when reasoning is off.
+	if !zedHasActiveReasoning(body["reasoning"]) {
+		for _, key := range []string{"temperature", "top_p"} {
+			if v, ok := src[key]; ok && v != nil {
+				body[key] = v
+			}
 		}
 	}
 	return body, nil
+}
+
+func zedHasActiveReasoning(raw any) bool {
+	r, ok := raw.(map[string]any)
+	if !ok || len(r) == 0 {
+		return false
+	}
+	eff := strings.ToLower(strings.TrimSpace(zedAsString(r["effort"])))
+	return eff != "" && eff != "none"
 }
 
 // zedAggregateGeminiSSE folds a Gemini event stream into the single document
@@ -829,6 +849,24 @@ func zedWriteWhole(w http.ResponseWriter, req *Request, wire ZedWireModel, data 
 		return zedGeminiWhole(w, req, data)
 	}
 	if proxy.LooksLikeSSE(data) {
+		if translator.IsResponsesClient(req.Ctx) {
+			if respBytes, err := zedExtractCompletedResponse(data); err == nil {
+				if len(req.ToolNameMap) > 0 {
+					respBytes = translator.RestoreToolNames(respBytes, req.ToolNameMap)
+				}
+				respBytes = stripClientMetadata(respBytes)
+				if req.ResponseBuf != nil {
+					_, _ = req.ResponseBuf.Write(respBytes)
+				}
+				translator.SetUsage(req.Ctx, translator.ParseResponsesUsage(respBytes))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(respBytes)
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
 		return handleCodexStream(w, req, bytes.NewReader(data))
 	}
 	converted, err := zedResponsesJSONToChat(data)
@@ -1143,4 +1181,44 @@ func (r *zedTTFTReader) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// zedExtractCompletedResponse extracts the terminal Responses object from an
+// SSE-framed OpenAI Responses stream (for non-streaming /v1/responses callers).
+func zedExtractCompletedResponse(sseData []byte) ([]byte, error) {
+	var completed []byte
+	var errRaw []byte
+	_ = proxy.ScanStream(bytes.NewReader(sseData), func(payload []byte) {
+		var ev struct {
+			Type     string `json:"type"`
+			Response any    `json:"response"`
+		}
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return
+		}
+		switch ev.Type {
+		case "error":
+			errRaw = append([]byte(nil), payload...)
+		case "response.failed":
+			var rawMap map[string]any
+			if err := json.Unmarshal(payload, &rawMap); err == nil {
+				if b, err := json.Marshal(normalizeCodexFailureEvent(rawMap)); err == nil {
+					errRaw = b
+				}
+			}
+		case "response.completed":
+			if ev.Response != nil {
+				if b, err := json.Marshal(ev.Response); err == nil {
+					completed = b
+				}
+			}
+		}
+	})
+	if len(errRaw) > 0 && len(completed) == 0 {
+		return nil, codexUpstreamError(errRaw)
+	}
+	if len(completed) == 0 {
+		return nil, proxy.UpstreamFailure(http.StatusBadGateway, proxy.NoCompletionInStream)
+	}
+	return completed, nil
 }
