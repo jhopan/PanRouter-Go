@@ -338,6 +338,16 @@ func TestModelScopedError_NegativeAuthTestsPinAccountCooldown(t *testing.T) {
 			wantScoped: false,
 		},
 		{
+			// Zed Cloud's plan gate names the model and nothing else: the plan
+			// still serves its other models, so parking the account for it left
+			// every in-plan model answering 502 until the cooldown lapsed.
+			name:       "403 zed plan refusal is model scoped",
+			statusCode: 403,
+			errorText:  `zed: completion request: upstream returned 403: Access to model "claude-sonnet-5-5" is not included in your plan`,
+			model:      "claude-sonnet-5-5",
+			wantScoped: true,
+		},
+		{
 			name:       "503 organization not supported",
 			statusCode: 503,
 			errorText:  "Your organization is not supported on this endpoint",

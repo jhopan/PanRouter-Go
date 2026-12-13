@@ -2249,7 +2249,13 @@ func mentionsGate(lower string) bool {
 	return strings.Contains(lower, "is not supported") ||
 		strings.Contains(lower, "not supported") ||
 		strings.Contains(lower, "model access is disabled") ||
-		strings.Contains(lower, "endpoint is unavailable")
+		strings.Contains(lower, "endpoint is unavailable") ||
+		// A plan refusal names one model ("Access to model \"claude-sonnet-5-5\"
+		// is not included in your plan" — Zed Cloud, measured 2026-12-14). The
+		// plan will not change within a cooldown, and treating it as an account
+		// verdict parked every other model the plan DOES include: one request to
+		// an out-of-plan model left the account answering 502 for five minutes.
+		strings.Contains(lower, "not included in your plan")
 }
 
 // codebuddyClassificationText returns the text the rule table classifies a
