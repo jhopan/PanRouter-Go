@@ -1,5 +1,26 @@
 # Changelog
 
+## [v1.0.25] - 2026-12-14
+
+### fix(chat): a plan refusal for one model no longer parks the whole Zed account
+
+Zed Cloud answers an out-of-plan model with
+`403 Access to model "claude-sonnet-5-5" is not included in your plan`
+(measured live 2026-12-14). `isModelScopedError` did not recognise that
+phrasing, so the fallback loop wrote an account cooldown (`rateLimitedUntil`)
+beside the model lock. Every other model the plan *does* serve then answered
+`502`, and the dashboard logged `pinned connection ineligible … reason=account
+cooldown until …` until the window lapsed — while **Test Connection** stayed
+green, because the probe only walks the account API and the catalogue
+(`/client/users/me`, `/client/llm_tokens`, `/models`) and never runs a
+completion. `mentionsGate` (`internal/handlers/chat/fallback.go`) now treats
+`not included in your plan` as a model gate, so the refusal locks that model
+only and the account keeps serving the rest of its plan.
+
+Verification: `go test ./internal/handlers/chat/` (including the new
+`403 zed plan refusal is model scoped` case),
+`TestComboFallback_ModelScoped402And401_PinsComboLock`, `go build ./...`.
+
 ## [v1.0.24] - 2026-12-14
 
 ### feat(dashboard,antigravity,zed,tokenharbor): add check & release to the Quota Tracker, fix Zed Cloud Luna streams, and stop TokenHarbor free-allowance retries
