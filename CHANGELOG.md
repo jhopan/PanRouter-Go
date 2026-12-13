@@ -1,5 +1,52 @@
 # Changelog
 
+## [v1.0.24] - 2026-12-14
+
+### feat(dashboard,antigravity,zed,tokenharbor): add check & release to the Quota Tracker, fix Zed Cloud Luna streams, and stop TokenHarbor free-allowance retries
+
+- **Quota Tracker: a "check & release" row action, and Antigravity release now
+  actually lifts `reason=quota cache`.** The dashboard never called
+  `POST /api/usage/{id}/check-release` — the endpoint existed with no caller —
+  so an account parked by a stale reading could only be recovered by waiting for
+  its reset date. Added `checkReleaseUsage` in `web/src/api/client.ts` and a
+  `lock_open` row action in `QuotaTrackerView.svelte` beside Refresh
+  (`checkingReleaseId` state; a refusal reports its reason on the row). The
+  Antigravity release path cleared the ineligible flag and the DB locks but left
+  the in-memory quota/roster/strike rows behind — the ones the selector skips on
+  and logs as `quota cache` — so it now calls
+  `chat.ClearAntigravityConnectionQuota` (`internal/handlers/chat/antigravity_quota.go`)
+  before `ReleaseConnectionBlocks`.
+- **Zed Cloud no longer answers `502 upstream event stream carried no completion
+  chunk` for `zd/gpt-5.6-luna` and `zd/gpt-6-luna`.** Measured live against
+  `cloud.zed.dev/completions`: every provider chunk arrives wrapped as
+  `{"event": <chunk>}` and lifecycle/errors as `{"status": ...}`, which
+  `zedJSONLToSSE` forwarded verbatim, so `ProcessCodexEvent` saw an empty
+  `type` and dropped the whole stream. The adapter now unwraps `{"event": ...}`
+  byte-for-byte, maps `stream_ended` to `[DONE]`, maps `status.failed` to an
+  error event so the provider's own message surfaces, and skips transient
+  `queued`/`started`/`keep_alive` frames. `zedResponsesProviderRequest` also
+  forwards `reasoning`/`reasoning_effort` and omits `temperature`/`top_p`
+  whenever reasoning is active — both Luna models reject those two parameters
+  with reasoning set (`Unsupported parameter: 'temperature' is not supported
+  with this model`) — and non-streaming `/v1/responses` callers get the terminal
+  `response.completed` object extracted directly.
+- **TokenHarbor `free_tier_limit_reached` marks the connection exhausted and
+  deactivates it.** TokenHarbor changed exhausted free accounts to answer HTTP
+  429 `code: "free_tier_limit_reached"` ("Free allowance isn't available for
+  this account at the moment…") with no rolling reset date, which the old
+  weekly-rollover park read as one more window to wait out — so the spent account
+  was re-dialled every window. Added a provider-scoped rule in
+  `internal/providers/errorclassify.go` and made `parkQuotaExhausted`
+  (`internal/handlers/chat/retry_after.go`) deactivate the connection
+  (`isActive = 0`) when the refusal names no future reset, while a rolling 7-day
+  account or a 402 paid-model refusal stays active.
+
+Verification: `go test ./internal/proxy/executor/ -run Zed`,
+`./internal/providers/ -run Zed`, `./internal/handlers/chat/ -run 'Antigravity|Tokenharbor|QuotaVerdict'`,
+`./internal/handlers/dashboard/ -run 'Antigravity|CheckRelease'`, `go build ./...`,
+`bun run ratchet:svelte` (0 unresolved, 72 errors = baseline), and
+`bunx oxlint --deny-warnings` all green.
+
 ## [v1.0.23] - 2026-12-11
 
 ### fix(antigravity,proxy): align usage, OAuth refreshes, and probes with the connection's proxy/relay, stop Quota Tracker sweeps, and park verification gates for 24h
