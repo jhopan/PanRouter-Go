@@ -1,5 +1,34 @@
 # Changelog
 
+## [v1.0.26] - 2026-12-14
+
+### fix(routes): Free Pi could not be connected at all — its handlers were never registered
+
+`HandleFreePiConsent`, `HandleFreePiInitiate`, `HandleFreePiPoll`,
+`HandleFreePiSessionReset`, `HandleGetFreePiAd` and `HandleFreePiImpression` all
+existed, each with a unit test that calls it directly, but **no route table
+registered a single one of them**. So the dashboard's **Connect Free Pi** dialog
+fetched `/api/oauth/free-pi/consent`, received Go's own plain-text
+`404 page not found`, and rendered it verbatim in the consent box — with an empty
+version beside it (`(version )`) because the failed read never returned one. The
+**Accept and sign in** button could only 404 as well, and the ad gate upstream
+requires before serving a completion was unreachable.
+
+- `mountOAuthRoutes` (`internal/handlers/router.go`, shared by the production and
+  test tables) now registers `GET /api/oauth/free-pi/consent`,
+  `POST /api/oauth/free-pi/initiate`, `POST /api/oauth/free-pi/poll` and
+  `POST /api/oauth/free-pi/session/reset`.
+- `SetupDashboardRoutes` and `dashboard.RegisterRoutes` now register
+  `GET /api/free-pi/ad` and `POST /api/free-pi/ad/impression`.
+
+Verification: `TestSetupServerRouter_FreePiConnectRoutesAreLive` drives the
+router production mounts and requires the consent gate to answer `200` with
+`version = providers.FreePiConsentVersion`, the device login to reach the
+handler's own `400`, an unknown poll session to answer `410`, and the ad gate to
+answer from its handler rather than from the router. Plus
+`go test ./internal/handlers/ ./internal/handlers/oauth/ ./internal/handlers/dashboard/`
+and `go build ./...`.
+
 ## [v1.0.25] - 2026-12-14
 
 ### fix(chat): a plan refusal for one model no longer parks the whole Zed account
