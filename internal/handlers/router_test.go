@@ -17,6 +17,7 @@ import (
 	"panrouter/proxy/internal/auth"
 	"panrouter/proxy/internal/db"
 	"panrouter/proxy/internal/dbtest"
+	"panrouter/proxy/internal/providers"
 )
 
 func setupTestDB(t *testing.T) (*sql.DB, func()) {
@@ -651,5 +652,68 @@ func TestUsageResetOldNamesAreGone(t *testing.T) {
 			t.Errorf("%s %s answered %d, want 404 after the rename",
 				tc.method, tc.path, rec.Code)
 		}
+	}
+}
+
+// TestSetupServerRouter_FreePiConnectRoutesAreLive pins that the free-pi sign-in
+// and ad routes answer on the table production mounts.
+//
+// Every free-pi handler had a unit test that called it directly, so the whole
+// suite passed while no route table registered a single one of them. The
+// dashboard's "Connect Free Pi" dialog fetched /api/oauth/free-pi/consent, took
+// Go's own plain-text `404 page not found` as the terms text — rendering it
+// verbatim in the consent box with an empty version beside it — and the
+// "Accept and sign in" button could only 404 as well.
+func TestSetupServerRouter_FreePiConnectRoutesAreLive(t *testing.T) {
+	t.Setenv("JWT_SECRET", "router-test-secret")
+
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	repo := db.NewRepo(database)
+	r := chi.NewRouter()
+	SetupServerRouter(r, repo, nil)
+
+	token, err := auth.Sign("router-test-secret", time.Now())
+	if err != nil {
+		t.Fatalf("sign session token: %v", err)
+	}
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// The consent gate answers with the wording AND the version it records.
+	rec := call(http.MethodGet, "/api/oauth/free-pi/consent", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/oauth/free-pi/consent = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"version":"`+providers.FreePiConsentVersion+`"`) {
+		t.Errorf("consent response carries no version: %s", rec.Body.String())
+	}
+
+	// The device login refuses an unasserted consent in the handler, so a 400
+	// proves the request reached it — the router's own answer would be a 404.
+	if rec := call(http.MethodPost, "/api/oauth/free-pi/initiate", `{}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("POST /api/oauth/free-pi/initiate = %d, want 400 (consent gate); body: %s", rec.Code, rec.Body.String())
+	}
+	// An unknown session id is refused with 410 ("start again"), which only the
+	// handler produces.
+	if rec := call(http.MethodPost, "/api/oauth/free-pi/poll", `{"sessionId":"never-started"}`); rec.Code != http.StatusGone {
+		t.Errorf("POST /api/oauth/free-pi/poll = %d, want 410; body: %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/oauth/free-pi/session/reset", `{}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("POST /api/oauth/free-pi/session/reset = %d, want 400 (connectionId required); body: %s", rec.Code, rec.Body.String())
+	}
+
+	// The ad gate answers from the handler (a JSON 404 naming the missing
+	// connection) rather than from the router.
+	rec = call(http.MethodGet, "/api/free-pi/ad?connectionId=nope", "")
+	if !strings.Contains(rec.Body.String(), "no free-pi connection") {
+		t.Errorf("GET /api/free-pi/ad did not reach the handler: %d %s", rec.Code, rec.Body.String())
 	}
 }

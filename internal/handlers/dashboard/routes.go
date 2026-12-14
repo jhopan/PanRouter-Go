@@ -373,6 +373,11 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 
 		// Compression Analytics
 		r.Get("/analytics/compression", h.HandleGetCompressionAnalytics)
+
+		// free-pi's ad gate (see SetupDashboardRoutes): served so the dashboard
+		// can paint the creative and report the impression upstream pays for.
+		r.Get("/free-pi/ad", h.HandleGetFreePiAd)
+		r.Post("/free-pi/ad/impression", h.HandleFreePiImpression)
 	})
 	// Operator-supplied dashboard assets (the white-label logo). Registered
 	// here as well as in SetupServerRouter because that table is mounted by
