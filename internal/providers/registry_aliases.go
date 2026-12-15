@@ -82,6 +82,7 @@ var RegistryAliases = map[string]string{
 	"tinyfish":            "tinyfish",
 	"v1m":                 "v1m",
 	"nace":                "nace",
+	"perch-cli":           "perch",
 	"vercel-ai-gateway":   "vercel",
 	"vertex":              "vx",
 	"vertex-partner":      "vxp",

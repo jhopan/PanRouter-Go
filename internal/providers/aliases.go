@@ -125,6 +125,7 @@ var ProviderAliasMap = map[string]string{
 	"cbcn":           "codebuddy-cn",
 	"dv":             "devin-cli",
 	"devin":          "devin-cli",
+	"perch":          "perch-cli",
 	"hunyuan":        "tencent",
 	"kgw":            "kilo-gateway",
 	"ps":             "poolside",

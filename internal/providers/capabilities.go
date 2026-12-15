@@ -407,6 +407,20 @@ var devinCLIGPTCaps = Capabilities{
 	ThinkingFormat: "openai", ContextWindow: 200000, MaxOutput: 128000,
 }
 
+// perchRoostCaps is one Perch Roost tier. The lane runs `perch run --mode ask`,
+// so there is no tool calling, and the model is chosen by the CLI inside the
+// tier: the tier's window is the only limit the gateway can state (the CLI's
+// own picker shows 200K on standard/pro and 1M on the max lanes).
+func perchRoostCaps(contextWindow int) Capabilities {
+	return Capabilities{
+		Reasoning:          true,
+		ThinkingFormat:     "openai",
+		ThinkingCanDisable: new(true),
+		ContextWindow:      contextWindow,
+		MaxOutput:          32768,
+	}
+}
+
 // qoderCapabilities is the Qoder model capability table. The model ids are
 // opaque (dmodel, kmodel, qmodel_38max), so the name heuristics in the
 // pattern table match none of them — without this every Qoder model is
@@ -573,6 +587,16 @@ var providerCapabilities = map[string]map[string]Capabilities{
 		"gpt-5.5-high":   devinCLIGPTCaps,
 		"gpt-5.5-medium": devinCLIGPTCaps,
 		"gpt-5.5-low":    devinCLIGPTCaps,
+	},
+	// Perch CLI serves Roost tiers rather than model ids. The CLI's picker
+	// states 200K on standard/pro and 1M on the max lanes, which is what these
+	// rows publish; nothing here claims vision or tool calling because the lane
+	// runs `perch run --mode ask`.
+	"perch-cli": {
+		"standard":    perchRoostCaps(200000),
+		"standard-1m": perchRoostCaps(1050000),
+		"pro":         perchRoostCaps(200000),
+		"pro-1m":      perchRoostCaps(1050000),
 	},
 	// MiniMax Code (mcode) credits lane — Anthropic messages on the mavis
 	// gateway, thinking as adaptive effort via output_config.effort

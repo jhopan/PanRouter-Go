@@ -1121,6 +1121,23 @@ var ProviderRegistry = map[string]ProviderMeta{
 		Website:      "https://devin.ai",
 		Notice:       &Notice{Text: "Install: `curl -fsSL https://cli.devin.ai/install.sh | bash` (macOS: `brew install --cask devin-cli`, Windows PowerShell: `irm https://static.devin.ai/cli/setup.ps1 | iex`). Then run `devin auth login`. No API key needed.", SignupURL: "https://cli.devin.ai"},
 	},
+	// perch-cli's upstream is the local `perch` CLI, not an HTTP endpoint:
+	// Perch's API answers 403 `perch_surface_required` to anything that is not
+	// its own client, so the gateway runs `perch run --json` instead. Login is
+	// the CLI's own session (`perch login`), hence no auth row.
+	"perch-cli": {
+		ID:           "perch-cli",
+		Name:         "Perch (CLI)",
+		Alias:        "perch-cli",
+		Category:     CategoryFree,
+		AuthType:     "none",
+		Color:        "#F59E0B",
+		Icon:         "terminal",
+		NoAuth:       true,
+		ServiceKinds: []string{"llm"},
+		Website:      "https://perchai.app",
+		Notice:       &Notice{Text: "Install: `npm install -g perchai-cli`, then `perch login`. The gateway runs `perch run --json` locally, so the CLI must be signed in on the machine that runs the gateway, and `PERCH_CLI_BIN` can name the binary explicitly. Models map to Roost tiers: standard, standard-1m, pro, pro-1m.", SignupURL: "https://perchai.app"},
+	},
 	"elevenlabs": {
 		ID:           "elevenlabs",
 		Name:         "ElevenLabs",

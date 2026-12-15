@@ -232,6 +232,8 @@ var ProviderModels = map[string][]string{
 	"pa":                  {"perplexity/sonar", "openai/gpt-5.5", "openai/gpt-5.4", "openai/gpt-5.4-mini", "anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-8", "google/gemini-3.1-pro-preview", "xai/grok-4.20-reasoning", "perplexity/glm-5.2", "perplexity/kimi-k2.7-code", "nvidia/nemotron-3-super-120b-a12b"},
 	"perplexity":          {"sonar-pro", "sonar"},
 	"perplexity-agent":    {"perplexity/sonar", "openai/gpt-5.5", "openai/gpt-5.4", "openai/gpt-5.4-mini", "anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-8", "google/gemini-3.1-pro-preview", "xai/grok-4.20-reasoning", "perplexity/glm-5.2", "perplexity/kimi-k2.7-code", "nvidia/nemotron-3-super-120b-a12b"},
+	"perch":               {"standard", "standard-1m", "pro", "pro-1m"},
+	"perch-cli":           {"standard", "standard-1m", "pro", "pro-1m"},
 	"perplexity-web":      {"pplx-auto", "pplx-sonar", "pplx-gpt", "pplx-gemini", "pplx-sonnet", "pplx-opus", "pplx-nemotron"},
 	"poolside":            {"poolside/laguna-s-2.1", "poolside/laguna-xs-2.1"},
 	"pplx":                {"sonar-pro", "sonar"},
