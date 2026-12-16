@@ -1,5 +1,40 @@
 # Changelog
 
+## [v1.0.28] - 2026-12-16
+
+### feat(perch-cli): sign in from the dashboard with Google or GitHub
+
+Perch moves into the OAuth provider group. **Providers → Perch → Continue with
+Google/GitHub** runs the CLI's own PKCE login: the gateway returns the app's
+`/api/perch-terminal/cli-auth/start` URL with the S256 challenge, exchanges the
+returned code through Perch's data-edge proxy
+(`{app}/data-edge/auth/v1/token?grant_type=pkce`) with the project's publishable
+key, and stores the access/refresh pair as an ordinary `oauth` connection. No CLI
+install or `perch login` is required; a CLI session on the same host remains a
+fallback.
+
+- `internal/handlers/oauth/perch_pkce.go`: authorize (google|github + loopback
+  redirect + challenge) and the data-edge token exchange; the stored blob keeps
+  `accessToken`/`refreshToken`/`expiresAt`/`email` and the chosen login provider,
+  without a mirrored `apiKey` that a refresh could leave stale.
+- `internal/proxy/oauth/perch.go`: refresh through
+  `/data-edge/auth/v1/token?grant_type=refresh_token`, registered for
+  `perch-cli`, so the lazy and background refresh loops keep the account alive.
+- `internal/proxy/executor/perch.go`: a turn prefers the connection's access
+  token and falls back to `~/.perch/cli-auth-session.json` only when no
+  connection exists.
+- Provider metadata: `category: oauth`, `authType: oauth`, `noAuth: false`;
+  the connection probe uses Perch's public-model read.
+- Dashboard: a Google/GitHub chooser before the PKCE popup; the callback reuses
+  the existing PKCE exchange.
+
+Verification: `go test ./internal/handlers/oauth/ -run Perch`,
+`go test ./internal/proxy/oauth/ -run Perch`,
+`go test ./internal/proxy/executor/ -run Perch`, `go build ./...`,
+`bun run ratchet:svelte` (0 unresolved, 72 baseline), `bun run build`; live with
+a synthetic OAuth-style connection, a plain and a tool-call `perch/standard`
+turn both answered 200 through the gateway.
+
 ## [v1.0.27] - 2026-12-16
 
 ### feat(perch-cli): Perch hosted models with tool calling, over the CLI's own HTTP surface
