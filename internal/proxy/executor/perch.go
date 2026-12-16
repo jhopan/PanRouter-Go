@@ -497,12 +497,15 @@ func perchUpstreamError(status int, message string, retryAfter int) error {
 	return ue
 }
 
-func perchMapHTTPError(status int, raw []byte) error {
+func perchMapHTTPError(status int, raw []byte, hint string) error {
 	var eb perchErrorBody
 	_ = json.Unmarshal(raw, &eb)
 	msg := strings.TrimSpace(eb.Error)
 	if msg == "" {
 		msg = http.StatusText(status)
+	}
+	if hint != "" {
+		msg += "; " + hint
 	}
 	code := eb.ErrorCode
 	if code == "" && eb.Limit != nil {
@@ -511,8 +514,8 @@ func perchMapHTTPError(status int, raw []byte) error {
 	switch {
 	case status == http.StatusTooManyRequests || code == "turn_rate_limited" || code == "usage_limit_reached":
 		return perchUpstreamError(http.StatusTooManyRequests, msg, 30)
-	case status == http.StatusUnauthorized || code == "not_authenticated":
-		return perchUpstreamError(http.StatusForbidden, msg+"; run `perch login` on the gateway host", 0)
+	case status == http.StatusUnauthorized || code == "not_authenticated" || code == "not_authorized":
+		return perchUpstreamError(http.StatusForbidden, msg+"; run `perch login` on the gateway host if the session is stale", 0)
 	case status == http.StatusForbidden || code == "perch_surface_required" ||
 		code == "starter_model_blocked" || code == "plan_model_blocked":
 		return perchUpstreamError(http.StatusForbidden, msg, 0)
@@ -521,6 +524,46 @@ func perchMapHTTPError(status int, raw []byte) error {
 	default:
 		return perchUpstreamError(http.StatusBadGateway, msg, 0)
 	}
+}
+
+// perchAccountHint explains the one account state that makes every hosted turn
+// answer `not_authorized` while the login itself is still valid: the workspace
+// has no plan and asks the user to pick a tier (observed as
+// `tierSelectionRequired:true`, `workspaceId:null`, `planCode:null`). It is one
+// read on an error path only, so it never costs a healthy request anything.
+func perchAccountHint(ctx context.Context, client *http.Client, appURL, token string) string {
+	base := strings.TrimRight(appURL, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/perchai/account", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", perchUserAgent)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-perch-locale", perchLocale)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var acc struct {
+		Session struct {
+			WorkspaceID           string `json:"workspaceId"`
+			PlanCode              string `json:"planCode"`
+			TierSelectionRequired bool   `json:"tierSelectionRequired"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &acc); err != nil {
+		return ""
+	}
+	if acc.Session.TierSelectionRequired || acc.Session.WorkspaceID == "" || acc.Session.PlanCode == "" {
+		return "the Perch account has no active tier yet — open Perch AI, finish the tier/workspace setup, then retry"
+	}
+	return ""
 }
 
 // perchHTTPClient picks the gateway's pooled client, falling back to the
@@ -624,7 +667,7 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 		resp.Body.Close()
 		newToken, _, refreshErr := perchForceRefresh(ctx, client, appURL)
 		if refreshErr != nil {
-			return perchMapHTTPError(resp.StatusCode, raw)
+			return perchMapHTTPError(resp.StatusCode, raw, "")
 		}
 		payload, _ = json.Marshal(upstream)
 		resp, err = perchModelCall(ctx, client, appURL, newToken, payload)
@@ -635,7 +678,11 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return perchMapHTTPError(resp.StatusCode, raw)
+		hint := ""
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			hint = perchAccountHint(ctx, client, appURL, token)
+		}
+		return perchMapHTTPError(resp.StatusCode, raw, hint)
 	}
 
 	emitter := newPerchEmitter(req, w, model)

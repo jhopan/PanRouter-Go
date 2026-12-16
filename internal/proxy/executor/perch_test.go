@@ -327,6 +327,37 @@ func TestForwardPerchRefreshesExpiredSession(t *testing.T) {
 	}
 }
 
+func TestForwardPerchExplainsAMissingTier(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/perch-terminal/model-call":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"ok":false,"error":"Not authorized","errorCode":"not_authorized"}`)
+		case "/api/perchai/account":
+			_, _ = io.WriteString(w, `{"ok":true,"session":{"userId":"user-1","workspaceId":null,"planCode":null,"tierSelectionRequired":true}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	perchTestSession(t, srv.URL, time.Now().Unix()+3600)
+
+	req, rec := perchTestRequest(t, srv.Client(), "standard",
+		`{"model":"perch/standard","messages":[{"role":"user","content":"hi"}]}`, false)
+	err := ForwardPerch(rec, req)
+	var ue *proxy.UpstreamError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %T %v, want *proxy.UpstreamError", err, err)
+	}
+	if ue.StatusCode != http.StatusForbidden {
+		t.Errorf("status = %d, want 403", ue.StatusCode)
+	}
+	if !strings.Contains(string(ue.Body), "no active tier") {
+		t.Errorf("body lacks the tier hint: %s", ue.Body)
+	}
+}
+
 func TestPerchPadSystem(t *testing.T) {
 	if got := perchPadSystem(""); len(got) < perchMinSystemChars {
 		t.Errorf("empty system padded to %d, want >= %d", len(got), perchMinSystemChars)
