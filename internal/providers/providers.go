@@ -1427,11 +1427,11 @@ var KnownProviders = map[string]ProviderConfig{
 		BaseURL: "devin://acp/stdio",
 		NoAuth:  true,
 	},
-	// perch-cli is the local Perch CLI (`perch run --json`), so there is no
-	// HTTP endpoint and no bearer header: the CLI's own stored login is the
-	// credential, and NoAuth is what routes a request without a connection row.
+	// perch-cli talks to Perch's model-call endpoint with the CLI's request
+	// shape; the bearer comes from the CLI's stored session, not a connection
+	// row, so NoAuth routes the request here without an auth header.
 	"perch-cli": {
-		BaseURL: "perch://cli/run",
+		BaseURL: "https://app.perchai.app",
 		NoAuth:  true,
 	},
 	"kilo-gateway": {

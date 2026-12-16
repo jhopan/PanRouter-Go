@@ -407,15 +407,16 @@ var devinCLIGPTCaps = Capabilities{
 	ThinkingFormat: "openai", ContextWindow: 200000, MaxOutput: 128000,
 }
 
-// perchRoostCaps is one Perch Roost tier. The lane runs `perch run --mode ask`,
-// so there is no tool calling, and the model is chosen by the CLI inside the
-// tier: the tier's window is the only limit the gateway can state (the CLI's
-// own picker shows 200K on standard/pro and 1M on the max lanes).
+// perchRoostCaps is one Perch Roost tier. The lane speaks the CLI's
+// model-call surface, which accepts OpenAI-style tools and answers tool_calls,
+// so tool calling is published; the tier's window is the only limit the
+// gateway can state (200K on standard/pro and 1M on the max lanes).
 func perchRoostCaps(contextWindow int) Capabilities {
 	return Capabilities{
 		Reasoning:          true,
 		ThinkingFormat:     "openai",
 		ThinkingCanDisable: new(true),
+		Tools:              true,
 		ContextWindow:      contextWindow,
 		MaxOutput:          32768,
 	}
@@ -588,10 +589,9 @@ var providerCapabilities = map[string]map[string]Capabilities{
 		"gpt-5.5-medium": devinCLIGPTCaps,
 		"gpt-5.5-low":    devinCLIGPTCaps,
 	},
-	// Perch CLI serves Roost tiers rather than model ids. The CLI's picker
-	// states 200K on standard/pro and 1M on the max lanes, which is what these
-	// rows publish; nothing here claims vision or tool calling because the lane
-	// runs `perch run --mode ask`.
+	// Perch serves Roost tiers rather than model ids. The tier's window is
+	// 200K on standard/pro and 1M on the max lanes; tool calling is supported
+	// by the model-call surface.
 	"perch-cli": {
 		"standard":    perchRoostCaps(200000),
 		"standard-1m": perchRoostCaps(1050000),

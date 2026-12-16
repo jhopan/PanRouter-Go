@@ -99,10 +99,10 @@ func RegisterAll() {
 	// `devin` CLI and speaks ACP JSON-RPC 2.0 over its stdio, so the shared
 	// passthrough cannot express its transport at all.
 	Register("devin-cli", func() Executor { return ForwardDevinCLI })
-	// perch-cli rides the local Perch CLI instead of its HTTP surface: the
-	// gateway runs `perch run --json` per turn, because Perch refuses direct
-	// API access that is not its own client (`perch_surface_required`).
-	Register("perch-cli", func() Executor { return ForwardPerchCLI })
+	// perch-cli speaks Perch's own model-call HTTP surface with the CLI's
+	// request shape (the gate refuses anything else), using the login session
+	// the CLI stores on disk; no child process is spawned per request.
+	Register("perch-cli", func() Executor { return ForwardPerch })
 	// Vertex AI: the registry entries carried no executor, so every request
 	// POSTed an OpenAI body at aiplatform.googleapis.com, which serves neither
 	// lane. Both provider ids share one implementation — the difference is the
