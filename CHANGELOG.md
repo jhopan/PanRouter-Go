@@ -1,5 +1,41 @@
 # Changelog
 
+## [v1.0.27] - 2026-12-16
+
+### feat(perch-cli): Perch hosted models with tool calling, over the CLI's own HTTP surface
+
+Perch refuses direct API clients (`403 perch_surface_required`), so the lane
+reproduces the CLI's request shape from the shipped `perchai-cli@2.4.150`
+bundle and a mitmproxy capture: the CLI's headers, a leading system message of
+at least ~6 KB (the gate checks length, not content — measured live: 5000 chars
+refused, 6000 passed), a turn ticket on `x-perch-turn-ticket` with its run id,
+`preferredModelId` from `/public-model-default`, the CLI's `avoidModelIds`, and
+`attribution.workspaceId` from the account session.
+
+- `internal/proxy/executor/perch.go`: reads `~/.perch/cli-auth-session.json`
+  (`PERCH_SESSION_FILE` overrides), refreshes an expiring session through
+  Perch's own `/data-edge/auth/v1/token` edge using the anon key from
+  `/api/perch-terminal/cli-auth/config`, and writes the rotated tokens back.
+  No child process per request — the CLI is needed once, for `perch login`.
+- Tool calling: OpenAI `tools`/`tool_choice`, assistant `tool_calls` and
+  `role:"tool"` results pass through; upstream `tool_call_delta` /
+  `tool_use_end` / `done.toolCalls` become OpenAI `tool_calls` (streamed deltas
+  and whole responses) with `finish_reason:"tool_calls"`. `reasoning_delta`
+  surfaces as `reasoning_content`; usage and cached tokens come from `done`.
+- Models: `standard`, `standard-1m`, `pro`, `pro-1m` (alias `perch/*`), with
+  `Tools: true`. Tiers map to `roostModelChoice`; Perch picks the underlying
+  model inside the tier (currently `deepseek-v4.1-flash-1214` on Standard during
+  the free event).
+- Errors: `turn_rate_limited` → 429 with `Retry-After`, plan/surface refusals →
+  403 with Perch's message, and a workspace with no active tier explains the
+  `tierSelectionRequired` state instead of a bare `not_authorized`.
+
+Verification: `go test ./internal/proxy/executor/ -run Perch`,
+`go test ./internal/providers/`, `go build ./...`; live through the local
+gateway: plain and streamed completions, a two-tool round trip (tool calls then
+`role:"tool"` results), `standard-1m` and `pro-1m` answers, and `perch/pro`
+refused on a Starter/Pilot plan with Perch's own message.
+
 ## [v1.0.26] - 2026-12-14
 
 ### fix(routes): Free Pi could not be connected at all — its handlers were never registered

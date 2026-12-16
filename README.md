@@ -390,6 +390,26 @@ make web-build   # bun install --frozen-lockfile && bun run build
 make build       # embeds VERSION into the Go binary
 ```
 
+### Perch (hosted models)
+
+Perch's HTTP surface only serves its own client, so the gateway reads the login
+the official CLI stores and speaks the CLI's request shape itself — no Node or
+CLI process is needed per request.
+
+1. On the gateway host, once: `npm i -g perchai-cli && perch login` (Google or
+   GitHub). The session lands in `~/.perch/cli-auth-session.json`
+   (`PERCH_SESSION_FILE` overrides the path).
+2. Make sure the account has an active tier at `https://app.perchai.app`
+   (a workspace stuck at `tierSelectionRequired` answers `not_authorized` on
+   every turn; the gateway reports that as a 403 with the reason).
+3. Use the Roost tiers: `perch/standard`, `perch/standard-1m`, `perch/pro`,
+   `perch/pro-1m` (alias `perch-cli/*`). Tool calling is supported: the gateway
+   returns `tool_calls` and the client executes the tools, so tool work stays on
+   the machine that made the request.
+4. The gateway refreshes the stored session through Perch's own token edge and
+   writes the rotated tokens back; re-run `perch login` only when the refresh
+   token itself is rejected.
+
 ### Run
 
 Defaults are enough for most people — plain `panrouter-go` listens on port `20130` with data in `~/.panrouter`:
