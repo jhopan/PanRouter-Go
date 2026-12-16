@@ -101,11 +101,28 @@ var pkceProviders = map[string]*pkceConfig{
 		connPrefix:   "gl-",
 		display:      "GitLab",
 	},
+	// Perch signs in through Supabase, but its authorization page is the app's
+	// own `cli-auth/start` endpoint and the token exchange goes through the
+	// app's data-edge proxy. Both legs are special-cased below; the entry
+	// exists so pkceLookup resolves the provider.
+	"perch": {
+		providers:  []string{"perch", "perch-cli"},
+		connPrefix: "perch-",
+		display:    "Perch",
+	},
 }
 
 func pkceLookup(provider string) *pkceConfig {
 	if cfg, ok := pkceProviders[provider]; ok {
 		return cfg
+	}
+	// Aliased ids (perch-cli -> perch) share one config.
+	for _, cfg := range pkceProviders {
+		for _, id := range cfg.providers {
+			if id == provider {
+				return cfg
+			}
+		}
 	}
 	return nil
 }
@@ -116,7 +133,11 @@ func (h *OAuthHandler) HandlePKCEAuthorize(w http.ResponseWriter, r *http.Reques
 	provider := r.URL.Query().Get("provider")
 	cfg := pkceLookup(provider)
 	if cfg == nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "unsupported provider (want claude|codex|xai|gitlab)")
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "unsupported provider (want claude|codex|xai|gitlab|perch)")
+		return
+	}
+	if isPerchPKCEProvider(provider) {
+		writePerchAuthorize(w, r)
 		return
 	}
 	redirectURI := callbackRedirectURIFor(cfg, r)
@@ -179,6 +200,7 @@ func (h *OAuthHandler) HandlePKCEAuthorize(w http.ResponseWriter, r *http.Reques
 // pkceExchangeBody is the JSON payload accepted by POST /api/oauth/pkce/exchange.
 type pkceExchangeBody struct {
 	Provider     string `json:"provider"`
+	Login        string `json:"login"`
 	Code         string `json:"code"`
 	CodeVerifier string `json:"codeVerifier"`
 	RedirectURI  string `json:"redirectUri"`
@@ -197,6 +219,7 @@ type pkceExchangeBody struct {
 type pkceExchange struct {
 	cfg          *pkceConfig
 	provider     string
+	login        string
 	code         string
 	codeVerifier string
 	state        string
@@ -215,6 +238,7 @@ type pkceTokens struct {
 	ExpiresIn    int
 	Scope        string
 	IDToken      string
+	Email        string
 }
 
 // pkceExchangeResult reports a completed exchange to HTTP and proxy callers.
@@ -258,6 +282,7 @@ func resolvePKCEExchange(body pkceExchangeBody, r *http.Request) (*pkceExchange,
 	ex := &pkceExchange{
 		cfg:          cfg,
 		provider:     body.Provider,
+		login:        body.Login,
 		code:         code,
 		codeVerifier: body.CodeVerifier,
 		state:        body.State,
@@ -266,6 +291,14 @@ func resolvePKCEExchange(body pkceExchangeBody, r *http.Request) (*pkceExchange,
 		clientID:     cfg.clientID,
 		clientSecret: body.ClientSecret,
 		tokenURL:     cfg.tokenURL,
+	}
+	if isPerchPKCEProvider(body.Provider) {
+		// The connection row is keyed by the canonical provider id so routing
+		// and the refresher registry see one spelling.
+		ex.provider = "perch-cli"
+		if ex.login == "" {
+			ex.login = "google"
+		}
 	}
 	if body.Provider == "gitlab" {
 		ex.base = strings.TrimSuffix(body.BaseURL, "/")
@@ -289,6 +322,9 @@ func resolvePKCEExchange(body pkceExchangeBody, r *http.Request) (*pkceExchange,
 // in request encoding (Claude uses a JSON body, everyone else form-encoded)
 // and in whether state rides along.
 func (ex *pkceExchange) requestToken(ctx context.Context) (*pkceTokens, *exchangeError) {
+	if isPerchPKCEProvider(ex.provider) {
+		return exchangePerchCode(ctx, ex.code, ex.codeVerifier)
+	}
 	var tokenReq *http.Request
 	var err error
 	if ex.cfg.exchangeJSON { // Claude: JSON body incl. state
@@ -367,6 +403,28 @@ func (ex *pkceExchange) requestToken(ctx context.Context) (*pkceTokens, *exchang
 // not carry chatgpt-account-id, and plan type drives quota routing.
 func (ex *pkceExchange) buildConnectionData(ctx context.Context, tokens *pkceTokens) (map[string]any, string) {
 	email, extra := "", map[string]any{}
+	if isPerchPKCEProvider(ex.provider) {
+		email = strings.TrimSpace(tokens.Email)
+		extra["providerSpecificData"] = map[string]any{
+			"authMethod":    "pkce",
+			"loginProvider": ex.login,
+			"appUrl":        perchPKCEAppURL,
+		}
+		dataMap := map[string]any{"accessToken": tokens.AccessToken}
+		if tokens.RefreshToken != "" {
+			dataMap["refreshToken"] = tokens.RefreshToken
+		}
+		if email != "" {
+			dataMap["email"] = email
+		}
+		for k, v := range extra {
+			dataMap[k] = v
+		}
+		if tokens.ExpiresIn > 0 {
+			dataMap["expiresAt"] = time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+		}
+		return dataMap, email
+	}
 	if ex.cfg.emailFromIDTok {
 		info := codexAccountInfo(tokens.IDToken)
 		email = firstNonEmpty(info.Email, extractEmailFromJWT(tokens.IDToken))

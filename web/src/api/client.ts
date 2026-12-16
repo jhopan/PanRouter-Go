@@ -2225,12 +2225,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ accessToken, refreshToken, name }),
     }),
-  pkceAuthorize: (provider: string, opts?: { redirectUri?: string; baseUrl?: string; clientId?: string }) => {
+  pkceAuthorize: (provider: string, opts?: { redirectUri?: string; baseUrl?: string; clientId?: string; login?: string }) => {
     const q = new URLSearchParams({ provider })
     if (opts?.redirectUri) q.set('redirect_uri', opts.redirectUri)
     if (opts?.baseUrl) q.set('baseUrl', opts.baseUrl)
     if (opts?.clientId) q.set('clientId', opts.clientId)
-    return request<{ url: string; authUrl: string; state: string; codeVerifier: string; codeChallenge: string; redirectUri: string }>(
+    if (opts?.login) q.set('login', opts.login)
+    return request<{ url: string; authUrl: string; state: string; codeVerifier: string; codeChallenge: string; redirectUri: string; login?: string }>(
       `/api/oauth/pkce/authorize?${q.toString()}`
     )
   },

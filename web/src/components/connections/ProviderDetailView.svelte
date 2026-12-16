@@ -144,7 +144,8 @@
   let providerNoticeApiKeyUrl = $derived(selectedCatalogItem?.notice?.apiKeyUrl || '')
   let isOAuth = $derived(selectedCatalogItem?.category === 'oauth')
   let isClineOAuth = $derived(providerId === 'cline' || providerId === 'clinepass')
-  let isPKCEOAuth = $derived(providerId === 'claude' || providerId === 'codex' || providerId === 'xai' || providerId === 'gitlab')
+  let isPerchOAuth = $derived(providerId === 'perch-cli' || providerId === 'perch')
+  let isPKCEOAuth = $derived(providerId === 'claude' || providerId === 'codex' || providerId === 'xai' || providerId === 'gitlab' || isPerchOAuth)
   let isAuthCodeOAuth = $derived(providerId === 'gemini-cli' || providerId === 'iflow')
   let isCustomOAuth = $derived(providerId === 'trae' || providerId === 'windsurf' || providerId === 'zed')
   // Upstream parity: providers with authModes ["apikey","oauth"] offer both an
@@ -555,6 +556,7 @@
 
   // Modals state
   let showRiskNoticeModal = $state(false)
+  let showPerchChooser = $state(false)
   let showOAuthModal = $state(false)
   let oauthAuthUrl = $state('')
   let copiedAuthUrl = $state(false)
@@ -1593,6 +1595,10 @@
       startFreebuffFlow()
     } else if (isClineOAuth) {
       openClineOAuth()
+    } else if (isPerchOAuth) {
+      // Perch signs in with either Google or GitHub; the chooser picks the
+      // Supabase provider before the authorize leg starts.
+      showPerchChooser = true
     } else if (isPKCEOAuth) {
       openPKCEOAuth()
     } else if (isAuthCodeOAuth) {
@@ -1687,6 +1693,33 @@
           clientId: gitlabClientId.trim(),
           clientSecret: gitlabClientSecret.trim(),
         },
+      })
+      showOAuthModal = true
+      if (typeof window !== 'undefined' && oauthAuthUrl) {
+        window.open(oauthAuthUrl, '_blank', 'width=600,height=700')
+      }
+    } catch (err) {
+      alert(`Failed to initiate authorization: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  async function openPerchOAuth(login: 'google' | 'github') {
+    showPerchChooser = false
+    oauthError = null
+    callbackInput = ''
+    copiedAuthUrl = false
+    try {
+      const cb = dashboardCallback()
+      const res = await api.pkceAuthorize('perch', { redirectUri: cb, login })
+      oauthAuthUrl = res.url || res.authUrl
+      pkceCodeVerifier = res.codeVerifier || ''
+      pkceState = res.state || ''
+      pkceRedirectUri = res.redirectUri || cb
+      rememberPending({
+        state: pkceState,
+        verifier: pkceCodeVerifier,
+        redirectUri: pkceRedirectUri,
+        extra: { login },
       })
       showOAuthModal = true
       if (typeof window !== 'undefined' && oauthAuthUrl) {
@@ -5158,7 +5191,47 @@
   </div>
 {/if}
 
-<!-- 2. OAuth / Antigravity Connect Modal -->
+<!-- 2. Perch login chooser -->
+{#if showPerchChooser}
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div
+      class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+      onclick={() => (showPerchChooser = false)}
+      role="presentation"
+    ></div>
+    <div class="relative w-full bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-elev)] fade-in max-w-sm p-6">
+      <div class="flex items-center justify-between pb-3 border-b border-border-subtle mb-4">
+        <h2 class="text-lg font-semibold text-text-main">Connect Perch</h2>
+        <button
+          type="button"
+          onclick={() => (showPerchChooser = false)}
+          class="p-1 rounded text-text-muted hover:text-text-main cursor-pointer"
+        >
+          <span class="material-symbols-outlined text-lg">close</span>
+        </button>
+      </div>
+      <p class="text-xs text-text-muted leading-relaxed mb-4">Sign in with the account that has an active Perch tier.</p>
+      <div class="flex flex-col gap-2">
+        <button
+          type="button"
+          onclick={() => openPerchOAuth('google')}
+          class="w-full px-3 py-2 text-sm font-semibold rounded-[8px] bg-surface-2 hover:bg-surface-3 text-text-main border border-border cursor-pointer"
+        >
+          Continue with Google
+        </button>
+        <button
+          type="button"
+          onclick={() => openPerchOAuth('github')}
+          class="w-full px-3 py-2 text-sm font-semibold rounded-[8px] bg-surface-2 hover:bg-surface-3 text-text-main border border-border cursor-pointer"
+        >
+          Continue with GitHub
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- 3. OAuth / Antigravity Connect Modal -->
 {#if showOAuthModal}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div

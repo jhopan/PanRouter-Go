@@ -872,9 +872,27 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 	}
 
 	client := perchHTTPClient(req)
-	token, userID, appURL, err := perchAccessToken(ctx, client, "")
-	if err != nil {
-		return err
+	token := strings.TrimSpace(req.APIKey)
+	userID := ""
+	appURL := perchDefaultAppURL
+	if token == "" {
+		// No OAuth connection (or the lane is still driven by a CLI login):
+		// fall back to the session the CLI stores on disk.
+		var err error
+		token, userID, appURL, err = perchAccessToken(ctx, client, "")
+		if err != nil {
+			return err
+		}
+	} else if _, sess, serr := readPerchSession(perchSessionPath()); serr == nil {
+		// A CLI session on the same host still names the account for the
+		// attribution block; it is optional for a dashboard connection.
+		userID = sess.UserID
+		if sess.AppURL != "" {
+			appURL = sess.AppURL
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("PERCH_APP_URL")); env != "" {
+		appURL = strings.TrimRight(env, "/")
 	}
 
 	out := perchOutRequest{

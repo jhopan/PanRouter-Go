@@ -433,6 +433,35 @@ func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
 	}
 }
 
+func TestForwardPerchUsesConnectionTokenWithoutSession(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/perch-terminal/model-call" {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"done\",\"ok\":true,\"text\":\"ok\",\"finishReason\":\"stop\"}\n\n")
+	}))
+	defer srv.Close()
+	t.Setenv("PERCH_SESSION_FILE", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("PERCH_APP_URL", srv.URL)
+	perchTicketMu.Lock()
+	perchTickets = map[string]*perchTicket{}
+	perchTicketMu.Unlock()
+
+	req, rec := perchTestRequest(t, srv.Client(), "standard",
+		`{"model":"perch/standard","messages":[{"role":"user","content":"hi"}]}`, false)
+	req.APIKey = "conn-token"
+	if err := ForwardPerch(rec, req); err != nil {
+		t.Fatalf("ForwardPerch: %v", err)
+	}
+	if gotAuth != "Bearer conn-token" {
+		t.Errorf("Authorization = %q, want the connection token", gotAuth)
+	}
+}
+
 func TestPerchPadSystem(t *testing.T) {
 	if got := perchPadSystem(""); len(got) < perchMinSystemChars {
 		t.Errorf("empty system padded to %d, want >= %d", len(got), perchMinSystemChars)

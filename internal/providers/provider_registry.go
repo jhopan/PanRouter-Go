@@ -1121,22 +1121,20 @@ var ProviderRegistry = map[string]ProviderMeta{
 		Website:      "https://devin.ai",
 		Notice:       &Notice{Text: "Install: `curl -fsSL https://cli.devin.ai/install.sh | bash` (macOS: `brew install --cask devin-cli`, Windows PowerShell: `irm https://static.devin.ai/cli/setup.ps1 | iex`). Then run `devin auth login`. No API key needed.", SignupURL: "https://cli.devin.ai"},
 	},
-	// perch-cli speaks Perch's model-call HTTP surface with the CLI's request
-	// shape. The credential is still the session `perch login` stores on disk
-	// (`~/.perch/cli-auth-session.json`), refreshed by the gateway, so there is
-	// no auth row.
+	// perch-cli signs in through Perch's Supabase-backed login (Google or
+	// GitHub). The connection stores the access/refresh pair; the executor
+	// speaks the CLI's model-call shape with that access token.
 	"perch-cli": {
 		ID:           "perch-cli",
 		Name:         "Perch",
 		Alias:        "perch-cli",
-		Category:     CategoryFree,
-		AuthType:     "none",
+		Category:     CategoryOAuth,
+		AuthType:     "oauth",
 		Color:        "#F59E0B",
 		Icon:         "terminal",
-		NoAuth:       true,
 		ServiceKinds: []string{"llm"},
 		Website:      "https://perchai.app",
-		Notice:       &Notice{Text: "Run `perch login` on the gateway host once; the gateway reads `~/.perch/cli-auth-session.json` and refreshes it itself (no CLI process per request). Tool calling is supported. Models map to Roost tiers: standard, standard-1m, pro, pro-1m.", SignupURL: "https://perchai.app"},
+		Notice:       &Notice{Text: "Connect with Google or GitHub. The gateway stores the Perch session and refreshes it through Perch's own token edge; no CLI install is needed. Tool calling is supported: the gateway returns tool_calls and the client runs them. Models map to Roost tiers: standard, standard-1m, pro, pro-1m.", SignupURL: "https://perchai.app"},
 	},
 	"elevenlabs": {
 		ID:           "elevenlabs",

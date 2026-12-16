@@ -392,23 +392,20 @@ make build       # embeds VERSION into the Go binary
 
 ### Perch (hosted models)
 
-Perch's HTTP surface only serves its own client, so the gateway reads the login
-the official CLI stores and speaks the CLI's request shape itself — no Node or
-CLI process is needed per request.
+Connect Perch from **Providers → Perch → Continue with Google/GitHub**. The
+gateway stores the session and refreshes it through Perch's own token edge, so
+no CLI install or `perch login` is needed.
 
-1. On the gateway host, once: `npm i -g perchai-cli && perch login` (Google or
-   GitHub). The session lands in `~/.perch/cli-auth-session.json`
-   (`PERCH_SESSION_FILE` overrides the path).
-2. Make sure the account has an active tier at `https://app.perchai.app`
-   (a workspace stuck at `tierSelectionRequired` answers `not_authorized` on
-   every turn; the gateway reports that as a 403 with the reason).
-3. Use the Roost tiers: `perch/standard`, `perch/standard-1m`, `perch/pro`,
+1. The account must have an active tier at `https://app.perchai.app` (a
+   workspace stuck at `tierSelectionRequired` answers `not_authorized` on every
+   turn; the gateway reports that as a 403 with the reason).
+2. Use the Roost tiers: `perch/standard`, `perch/standard-1m`, `perch/pro`,
    `perch/pro-1m` (alias `perch-cli/*`). Tool calling is supported: the gateway
    returns `tool_calls` and the client executes the tools, so tool work stays on
    the machine that made the request.
-4. The gateway refreshes the stored session through Perch's own token edge and
-   writes the rotated tokens back; re-run `perch login` only when the refresh
-   token itself is rejected.
+3. A CLI login on the same host still works as a fallback
+   (`~/.perch/cli-auth-session.json`), but a dashboard connection takes
+   precedence.
 
 ### Run
 

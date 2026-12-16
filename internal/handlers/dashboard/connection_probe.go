@@ -219,7 +219,17 @@ var oauthProbeConfigs = map[string]oauthProbeConfig{
 		},
 		method: http.MethodGet, noAuth: true,
 	},
-	"kiro":        {checkExpiry: true, refreshable: true},
+	"kiro": {checkExpiry: true, refreshable: true},
+	// Perch's public model default is the smallest bearer-authenticated read
+	// that proves a session: it answers 200 for a live token and 401 otherwise.
+	"perch-cli": {
+		url:         "https://app.perchai.app/api/perch-terminal/public-model-default",
+		method:      http.MethodGet,
+		authHeader:  "Authorization",
+		authPrefix:  "Bearer ",
+		checkExpiry: true,
+		refreshable: true,
+	},
 	"qoder":       {url: "https://openapi.qoder.sh/api/v1/userinfo", method: http.MethodGet, authHeader: "Authorization", authPrefix: "Bearer "},
 	"qoder-cn":    {url: "https://openapi.qoder.com.cn/api/v1/userinfo", method: http.MethodGet, authHeader: "Authorization", authPrefix: "Bearer "},
 	"kimi":        {checkExpiry: true, refreshable: true},
