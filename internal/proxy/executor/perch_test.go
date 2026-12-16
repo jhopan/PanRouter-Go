@@ -18,6 +18,12 @@ import (
 
 func perchTestSession(t *testing.T, appURL string, expiresAt int64) string {
 	t.Helper()
+	perchTicketMu.Lock()
+	perchTickets = map[string]*perchTicket{}
+	perchTicketMu.Unlock()
+	perchPreferredMu.Lock()
+	perchPreferred = map[string]perchPreferredEntry{}
+	perchPreferredMu.Unlock()
 	path := filepath.Join(t.TempDir(), "cli-auth-session.json")
 	sess := map[string]any{
 		"accessToken":  "tok-1",
@@ -355,6 +361,58 @@ func TestForwardPerchExplainsAMissingTier(t *testing.T) {
 	}
 	if !strings.Contains(string(ue.Body), "no active tier") {
 		t.Errorf("body lacks the tier hint: %s", ue.Body)
+	}
+}
+
+func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
+	var ticketReqs, modelCalls int
+	var gotTicket, gotRunID, gotPreferred string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/perch-terminal/turn-ticket":
+			ticketReqs++
+			_, _ = io.WriteString(w, `{"ok":true,"ticket":"tk-1","ticketId":"tid-1","runId":"tkt-run-1","profile":"standard","expiresAt":"`+
+				time.Now().Add(5*time.Minute).UTC().Format(time.RFC3339)+`"}`)
+		case "/api/perch-terminal/public-model-default":
+			_, _ = io.WriteString(w, `{"ok":true,"selection":{"chatModelId":"wandb-qwen3-6-35b-a3b"}}`)
+		case "/api/perch-terminal/model-call":
+			modelCalls++
+			gotTicket = r.Header.Get("x-perch-turn-ticket")
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			gotRunID, _ = body["runId"].(string)
+			gotPreferred, _ = body["preferredModelId"].(string)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"type\":\"done\",\"ok\":true,\"text\":\"ok\",\"finishReason\":\"stop\"}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	perchTestSession(t, srv.URL, time.Now().Unix()+3600)
+
+	for i := 0; i < 2; i++ {
+		req, rec := perchTestRequest(t, srv.Client(), "standard",
+			`{"model":"perch/standard","messages":[{"role":"user","content":"hi"}]}`, false)
+		if err := ForwardPerch(rec, req); err != nil {
+			t.Fatalf("call %d: ForwardPerch: %v", i, err)
+		}
+	}
+	if ticketReqs != 1 {
+		t.Errorf("turn-ticket requests = %d, want 1 (ticket reused)", ticketReqs)
+	}
+	if modelCalls != 2 {
+		t.Errorf("model calls = %d, want 2", modelCalls)
+	}
+	if gotTicket != "tk-1" {
+		t.Errorf("x-perch-turn-ticket = %q", gotTicket)
+	}
+	if gotRunID != "tkt-run-1" {
+		t.Errorf("runId = %q, want the ticket's", gotRunID)
+	}
+	if gotPreferred != "wandb-qwen3-6-35b-a3b" {
+		t.Errorf("preferredModelId = %q", gotPreferred)
 	}
 }
 

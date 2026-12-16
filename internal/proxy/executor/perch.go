@@ -252,6 +252,181 @@ func perchAnonKey(ctx context.Context, client *http.Client, base string) (string
 	return cfg.SupabaseAnonKey, nil
 }
 
+// perchTicketBudget mirrors the CLI's per-ticket call budgets
+// (`_ct = {standard:40, flock:250}` in the shipped bundle).
+var perchTicketBudget = map[string]int{"standard": 40, "flock": 250}
+
+type perchTicket struct {
+	token     string
+	runID     string
+	ticketID  string
+	expiresAt time.Time
+	calls     int
+	profile   string
+}
+
+var (
+	perchTicketMu sync.Mutex
+	perchTickets  = map[string]*perchTicket{}
+
+	perchPreferredMu sync.Mutex
+	perchPreferred   = map[string]perchPreferredEntry{}
+)
+
+type perchPreferredEntry struct {
+	model string
+	at    time.Time
+}
+
+// perchAcquireTicket returns a turn ticket when the server issues one, and nil
+// when it does not (a 429 on the ticket endpoint is exactly what the CLI
+// tolerates: it keeps going without one). The ticket is what the CLI sends as
+// `x-perch-turn-ticket`, and its runId replaces the generated cli-turn id.
+func perchAcquireTicket(ctx context.Context, client *http.Client, appURL, token, profile string) *perchTicket {
+	if profile == "" {
+		profile = "standard"
+	}
+	perchTicketMu.Lock()
+	defer perchTicketMu.Unlock()
+	now := time.Now()
+	budget := perchTicketBudget[profile]
+	if budget == 0 {
+		budget = 40
+	}
+	if t := perchTickets[profile]; t != nil {
+		if now.Before(t.expiresAt.Add(-5*time.Second)) && t.calls < budget {
+			t.calls++
+			return t
+		}
+		if t.ticketID != "" && now.Before(t.expiresAt) {
+			if renewed := perchRenewTicket(ctx, client, appURL, token, t.ticketID, profile); renewed != nil {
+				renewed.calls = 1
+				perchTickets[profile] = renewed
+				return renewed
+			}
+		}
+		delete(perchTickets, profile)
+	}
+	t := perchFetchTicket(ctx, client, appURL, token, profile, nil)
+	if t == nil {
+		return nil
+	}
+	t.calls = 1
+	perchTickets[profile] = t
+	return t
+}
+
+func perchFetchTicket(ctx context.Context, client *http.Client, appURL, token, profile string, renew map[string]any) *perchTicket {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ctx = tctx
+	base := strings.TrimRight(appURL, "/")
+	if base == "" {
+		base = perchDefaultAppURL
+	}
+	payloadBody := map[string]any{"surface": "cli", "profile": profile, "ticketClient": 2}
+	for k, v := range renew {
+		payloadBody[k] = v
+	}
+	payload, _ := json.Marshal(payloadBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/perch-terminal/turn-ticket", bytes.NewReader(payload))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", perchUserAgent)
+	req.Header.Set("x-perch-locale", perchLocale)
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "*")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Ticket    string `json:"ticket"`
+		TicketID  string `json:"ticketId"`
+		RunID     string `json:"runId"`
+		ExpiresAt string `json:"expiresAt"`
+		Profile   string `json:"profile"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Ticket == "" || out.RunID == "" {
+		return nil
+	}
+	expires := time.Now().Add(5 * time.Minute)
+	if parsed, perr := time.Parse(time.RFC3339Nano, out.ExpiresAt); perr == nil {
+		expires = parsed
+	}
+	return &perchTicket{
+		token:     out.Ticket,
+		runID:     out.RunID,
+		ticketID:  out.TicketID,
+		expiresAt: expires,
+		profile:   profile,
+	}
+}
+
+func perchRenewTicket(ctx context.Context, client *http.Client, appURL, token, ticketID, profile string) *perchTicket {
+	return perchFetchTicket(ctx, client, appURL, token, profile, map[string]any{
+		"renew": true, "ticketId": ticketID,
+	})
+}
+
+// perchPreferredModel reads the CLI's own model pick from
+// `/public-model-default`; the model-call body carries it as
+// `preferredModelId`, exactly as the CLI does. Cached for ten minutes.
+func perchPreferredModel(ctx context.Context, client *http.Client, appURL, token string) string {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ctx = tctx
+	perchPreferredMu.Lock()
+	if e, ok := perchPreferred[appURL]; ok && e.model != "" && time.Since(e.at) < 10*time.Minute {
+		perchPreferredMu.Unlock()
+		return e.model
+	}
+	perchPreferredMu.Unlock()
+
+	base := strings.TrimRight(appURL, "/")
+	if base == "" {
+		base = perchDefaultAppURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/perch-terminal/public-model-default", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", perchUserAgent)
+	req.Header.Set("x-perch-locale", perchLocale)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Selection struct {
+			ChatModelID string `json:"chatModelId"`
+		} `json:"selection"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Selection.ChatModelID == "" {
+		return ""
+	}
+	perchPreferredMu.Lock()
+	perchPreferred[appURL] = perchPreferredEntry{model: out.Selection.ChatModelID, at: time.Now()}
+	perchPreferredMu.Unlock()
+	return out.Selection.ChatModelID
+}
+
 // perchRoostChoice maps a gateway model id to the `roostModelChoice` value the
 // model-call endpoint accepts (`standard`, `standard 1m`, `pro`, `pro 1m`).
 func perchRoostChoice(model string) (string, bool) {
@@ -532,6 +707,9 @@ func perchMapHTTPError(status int, raw []byte, hint string) error {
 // `tierSelectionRequired:true`, `workspaceId:null`, `planCode:null`). It is one
 // read on an error path only, so it never costs a healthy request anything.
 func perchAccountHint(ctx context.Context, client *http.Client, appURL, token string) string {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ctx = tctx
 	base := strings.TrimRight(appURL, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/perchai/account", nil)
 	if err != nil {
@@ -630,13 +808,24 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 	}
 
 	level := perchEffortLevel(body.ReasoningEffort)
+	ticket := perchAcquireTicket(ctx, client, appURL, token, "standard")
 	runID := perchRunID()
+	ticketToken := ""
+	if ticket != nil {
+		runID = ticket.runID
+		ticketToken = ticket.token
+	}
+	preferred := perchPreferredModel(ctx, client, appURL, token)
+	var preferredAny any
+	if preferred != "" {
+		preferredAny = preferred
+	}
 	upstream := perchUpstreamBody{
 		Request:           out,
 		RunID:             runID,
 		Lane:              "chat",
 		StrictManual:      false,
-		PreferredModelID:  nil,
+		PreferredModelID:  preferredAny,
 		AvoidModelIDs:     []string{},
 		ClientSurface:     "cli",
 		ResendAfterOutput: true,
@@ -656,7 +845,7 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 
 	log.Info("perch", "model-call", "model", choice, "messages", len(out.Messages), "tools", len(out.Tools), "stream", req.IsStream)
 
-	resp, err := perchModelCall(ctx, client, appURL, token, payload)
+	resp, err := perchModelCall(ctx, client, appURL, token, ticketToken, payload)
 	if err != nil {
 		return err
 	}
@@ -670,7 +859,7 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 			return perchMapHTTPError(resp.StatusCode, raw, "")
 		}
 		payload, _ = json.Marshal(upstream)
-		resp, err = perchModelCall(ctx, client, appURL, newToken, payload)
+		resp, err = perchModelCall(ctx, client, appURL, newToken, ticketToken, payload)
 		if err != nil {
 			return err
 		}
@@ -733,7 +922,7 @@ func perchForceRefresh(ctx context.Context, client *http.Client, appURL string) 
 	return access, sess.UserID, nil
 }
 
-func perchModelCall(ctx context.Context, client *http.Client, appURL, token string, payload []byte) (*http.Response, error) {
+func perchModelCall(ctx context.Context, client *http.Client, appURL, token, ticketToken string, payload []byte) (*http.Response, error) {
 	base := strings.TrimRight(appURL, "/")
 	if base == "" {
 		base = perchDefaultAppURL
@@ -751,6 +940,9 @@ func perchModelCall(ctx context.Context, client *http.Client, appURL, token stri
 	req.Header.Set("Accept-Language", "*")
 	req.Header.Set("Sec-Fetch-Mode", "cors")
 	req.Header.Set("x-perch-call-delta", "1")
+	if ticketToken != "" {
+		req.Header.Set("x-perch-turn-ticket", ticketToken)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("perch: model-call: %w", err)
