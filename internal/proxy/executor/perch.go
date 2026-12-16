@@ -427,6 +427,100 @@ func perchPreferredModel(ctx context.Context, client *http.Client, appURL, token
 	return out.Selection.ChatModelID
 }
 
+// perchAvoidModelIDs is the model list the CLI sends in every model-call body
+// (captured from `perchai-cli@2.4.150`). The server uses it to steer away from
+// lanes the CLI never picks, so a request without it does not look like the
+// client's own.
+var perchAvoidModelIDs = []string{
+	"cerebras-zai-glm-4.7-medium",
+	"github-models-openai-gpt-4o-mini",
+	"github-models-openai-gpt-4.1-mini",
+	"github-models-openai-gpt-4.1-nano",
+	"ai-gateway-anthropic-claude-haiku-4-5",
+	"ai-gateway-anthropic-claude-3-haiku",
+	"cerebras-gpt-oss-120b-medium",
+	"groq-llama-3-3-70b-versatile",
+	"cohere-command-a-03-2025",
+	"cohere-command-r-plus-08-2024",
+	"cerebras-zai-glm-4.7-low",
+	"cerebras-zai-glm-4.7-high",
+	"cerebras-gpt-oss-120b-low",
+	"cerebras-gpt-oss-120b-high",
+	"github-models-openai-gpt-4o",
+	"github-models-openai-gpt-4.1",
+	"nvidia-nim-minimax-m2-7",
+	"nvidia-nim-mistral-nemotron",
+	"cohere-command-a-vision-07-2025",
+	"openrouter-openai-gpt-oss-120b-free",
+	"openrouter-qwen-qwen3-coder-free",
+	"openrouter-z-ai-glm-4-5-air-free",
+	"openrouter-nvidia-nemotron-3-super-120b-a12b-free",
+	"openrouter-deepseek-deepseek-r1-free",
+	"openrouter-deepseek-deepseek-r1-0528-free",
+	"openrouter-meta-llama-llama-4-maverick-free",
+	"openrouter-meta-llama-llama-4-scout-free",
+	"openrouter-mistralai-mistral-small-3-2-24b-instruct-free",
+}
+
+type perchWorkspaceEntry struct {
+	id string
+	at time.Time
+}
+
+var (
+	perchWorkspaceMu sync.Mutex
+	perchWorkspaces  = map[string]perchWorkspaceEntry{}
+)
+
+// perchWorkspaceID reads the workspace the attribution block carries. The CLI
+// sends `workspaceId` from its account session; without it the attribution
+// looks unlike the client's. Cached for ten minutes.
+func perchWorkspaceID(ctx context.Context, client *http.Client, appURL, token, userID string) string {
+	key := userID
+	if key == "" {
+		key = appURL
+	}
+	perchWorkspaceMu.Lock()
+	if e, ok := perchWorkspaces[key]; ok && e.id != "" && time.Since(e.at) < 10*time.Minute {
+		perchWorkspaceMu.Unlock()
+		return e.id
+	}
+	perchWorkspaceMu.Unlock()
+
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	base := strings.TrimRight(appURL, "/")
+	req, err := http.NewRequestWithContext(tctx, http.MethodGet, base+"/api/perchai/account", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", perchUserAgent)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-perch-locale", perchLocale)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var acc struct {
+		Session struct {
+			WorkspaceID string `json:"workspaceId"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &acc); err != nil || acc.Session.WorkspaceID == "" {
+		return ""
+	}
+	perchWorkspaceMu.Lock()
+	perchWorkspaces[key] = perchWorkspaceEntry{id: acc.Session.WorkspaceID, at: time.Now()}
+	perchWorkspaceMu.Unlock()
+	return acc.Session.WorkspaceID
+}
+
 // perchRoostChoice maps a gateway model id to the `roostModelChoice` value the
 // model-call endpoint accepts (`standard`, `standard 1m`, `pro`, `pro 1m`).
 func perchRoostChoice(model string) (string, bool) {
@@ -808,14 +902,23 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 	}
 
 	level := perchEffortLevel(body.ReasoningEffort)
-	ticket := perchAcquireTicket(ctx, client, appURL, token, "standard")
+	var (
+		ticket    *perchTicket
+		preferred string
+		workspace string
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() { defer wg.Done(); ticket = perchAcquireTicket(ctx, client, appURL, token, "standard") }()
+	go func() { defer wg.Done(); preferred = perchPreferredModel(ctx, client, appURL, token) }()
+	go func() { defer wg.Done(); workspace = perchWorkspaceID(ctx, client, appURL, token, userID) }()
+	wg.Wait()
 	runID := perchRunID()
 	ticketToken := ""
 	if ticket != nil {
 		runID = ticket.runID
 		ticketToken = ticket.token
 	}
-	preferred := perchPreferredModel(ctx, client, appURL, token)
 	var preferredAny any
 	if preferred != "" {
 		preferredAny = preferred
@@ -826,7 +929,7 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 		Lane:              "chat",
 		StrictManual:      false,
 		PreferredModelID:  preferredAny,
-		AvoidModelIDs:     []string{},
+		AvoidModelIDs:     perchAvoidModelIDs,
 		ClientSurface:     "cli",
 		ResendAfterOutput: true,
 		RoostModelChoice:  choice,
@@ -835,7 +938,8 @@ func ForwardPerch(w http.ResponseWriter, req *Request) error {
 	}
 	if userID != "" {
 		upstream.Attribution = map[string]any{
-			"userId": userID, "runId": runID, "lane": "chat", "source": "cli", "billingMultiplier": nil,
+			"userId": userID, "workspaceId": workspace, "runId": runID,
+			"lane": "chat", "source": "cli", "billingMultiplier": nil,
 		}
 	}
 	payload, err := json.Marshal(upstream)

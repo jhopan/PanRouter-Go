@@ -24,6 +24,9 @@ func perchTestSession(t *testing.T, appURL string, expiresAt int64) string {
 	perchPreferredMu.Lock()
 	perchPreferred = map[string]perchPreferredEntry{}
 	perchPreferredMu.Unlock()
+	perchWorkspaceMu.Lock()
+	perchWorkspaces = map[string]perchWorkspaceEntry{}
+	perchWorkspaceMu.Unlock()
 	path := filepath.Join(t.TempDir(), "cli-auth-session.json")
 	sess := map[string]any{
 		"accessToken":  "tok-1",
@@ -367,6 +370,8 @@ func TestForwardPerchExplainsAMissingTier(t *testing.T) {
 func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
 	var ticketReqs, modelCalls int
 	var gotTicket, gotRunID, gotPreferred string
+	var gotWorkspace string
+	var gotAvoid int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/perch-terminal/turn-ticket":
@@ -375,6 +380,8 @@ func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
 				time.Now().Add(5*time.Minute).UTC().Format(time.RFC3339)+`"}`)
 		case "/api/perch-terminal/public-model-default":
 			_, _ = io.WriteString(w, `{"ok":true,"selection":{"chatModelId":"wandb-qwen3-6-35b-a3b"}}`)
+		case "/api/perchai/account":
+			_, _ = io.WriteString(w, `{"ok":true,"session":{"userId":"user-1","workspaceId":"ws-1","planCode":"starter"}}`)
 		case "/api/perch-terminal/model-call":
 			modelCalls++
 			gotTicket = r.Header.Get("x-perch-turn-ticket")
@@ -383,6 +390,10 @@ func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
 			_ = json.Unmarshal(raw, &body)
 			gotRunID, _ = body["runId"].(string)
 			gotPreferred, _ = body["preferredModelId"].(string)
+			avoid, _ := body["avoidModelIds"].([]any)
+			gotAvoid = len(avoid)
+			attr, _ := body["attribution"].(map[string]any)
+			gotWorkspace, _ = attr["workspaceId"].(string)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "data: {\"type\":\"done\",\"ok\":true,\"text\":\"ok\",\"finishReason\":\"stop\"}\n\n")
 		default:
@@ -413,6 +424,12 @@ func TestForwardPerchUsesTicketAndPreferredModel(t *testing.T) {
 	}
 	if gotPreferred != "wandb-qwen3-6-35b-a3b" {
 		t.Errorf("preferredModelId = %q", gotPreferred)
+	}
+	if gotAvoid != len(perchAvoidModelIDs) {
+		t.Errorf("avoidModelIds = %d, want %d", gotAvoid, len(perchAvoidModelIDs))
+	}
+	if gotWorkspace != "ws-1" {
+		t.Errorf("attribution.workspaceId = %q", gotWorkspace)
 	}
 }
 
