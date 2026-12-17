@@ -192,6 +192,25 @@ func newJSONRequest(ctx context.Context, method, url string, headers map[string]
 	return req, nil
 }
 
+// SendCaseSensitive sends one request keeping the caller's header spelling.
+// The Qoder gateway matches some header names case-sensitively
+// (Cosy-MachineId, not Cosy-Machineid), which http.Header.Set canonicalizes
+// away. No proxy replay: a re-signed Qoder request must go out once.
+func SendCaseSensitive(ctx context.Context, client *http.Client, method, url string, headers map[string]string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header[k] = []string{v}
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
+}
+
 // send performs one attempt through client, defaulting to the shared client.
 func send(client *http.Client, req *http.Request) (*http.Response, error) {
 	if client == nil {

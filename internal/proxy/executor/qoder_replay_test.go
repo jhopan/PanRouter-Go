@@ -186,8 +186,8 @@ func TestBuildQoderCosyHeaders_StableMachineID(t *testing.T) {
 		}
 		return headers
 	}
-	first := build()["Cosy-Machineid"]
-	if first == "" || first != build()["Cosy-Machineid"] {
+	first := build()["Cosy-MachineId"]
+	if first == "" || first != build()["Cosy-MachineId"] {
 		t.Errorf("machine id not stable across calls: %q", first)
 	}
 	if first != QoderDeriveMachineID("user-1") {

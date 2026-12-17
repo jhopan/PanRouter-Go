@@ -1279,7 +1279,7 @@ var KnownProviders = map[string]ProviderConfig{
 		SearchMethod: "GET",
 	},
 	"qoder": {
-		BaseURL:    "https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation",
+		BaseURL:    "https://api2.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},

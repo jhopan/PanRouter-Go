@@ -23,7 +23,7 @@ func TestQoderProviderTransport(t *testing.T) {
 	}{
 		{
 			id:        "qoder",
-			baseURL:   "https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation",
+			baseURL:   "https://api2.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation",
 			wantAlias: "qd",
 		},
 		{

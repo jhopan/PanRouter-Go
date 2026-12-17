@@ -125,6 +125,22 @@ func qoderStaticModelConfig(key string) map[string]any {
 	return copied
 }
 
+// qoderModelMap lists the model keys the chat endpoint accepts even when the
+// per-account catalog omits them (the CLI shows a model before the API
+// publishes it). A miss falls back to a minimal config so upstream answers,
+// instead of a local "model_config not yet known" refusal.
+var qoderModelMap = map[string]string{
+	"auto": "auto", "ultimate": "ultimate", "performance": "performance",
+	"efficient": "efficient", "lite": "lite", "fast": "fast",
+	"qmodel": "qmodel", "qfmodel": "qfmodel", "qmodel_latest": "qmodel_latest",
+	"qmodel_38max": "qmodel_38max", "dmodel": "dmodel", "dfmodel": "dfmodel",
+	"dfmodel_v41": "dfmodel_v41", "gmodel": "gmodel", "gfmodel": "gfmodel",
+	"gmodel_latest": "gmodel_latest", "kmodel": "kmodel",
+	"kmodel_latest": "kmodel_latest", "mmodel": "mmodel",
+	"mmodel_latest": "mmodel_latest", "jmodel": "jmodel",
+	"smodel": "smodel", "cmodel": "cmodel",
+}
+
 // qoderModelConfig resolves model_config for a model key, fetching the live
 // catalogue when the cache cannot answer.
 //
@@ -159,6 +175,13 @@ func qoderModelConfig(ctx context.Context, do QoderDoer, creds QoderCosyCreds, r
 	}
 	if config := qoderStaticModelConfig(modelKey); config != nil {
 		return config, nil
+	}
+	if mapped, ok := qoderModelMap[modelKey]; ok {
+		return map[string]any{
+			"key":               mapped,
+			"max_input_tokens":  200000,
+			"max_output_tokens": 65536,
+		}, nil
 	}
 	return nil, fmt.Errorf("qoder: model_config for %q not yet known (run a model list fetch or check upstream connectivity)", modelKey)
 }

@@ -63,7 +63,7 @@ func QoderEndpointsFor(providerID string) QoderEndpoints {
 	return QoderEndpoints{
 		JobTokenExchangeURL: "https://openapi.qoder.sh/api/v1/jobToken/exchange",
 		UserInfoURL:         "https://openapi.qoder.sh/api/v1/userinfo",
-		ModelListURL:        "https://api3.qoder.sh/algo/api/v2/model/list",
+		ModelListURL:        "https://api2.qoder.sh/algo/api/v2/model/list",
 		ModelListURLAlt:     "https://api2.qoder.sh/algo/api/v2/model/list",
 	}
 }

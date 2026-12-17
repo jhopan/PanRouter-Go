@@ -8,6 +8,8 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,6 +19,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -163,7 +167,7 @@ func buildQoderCosyHeaders(body []byte, requestURL string, creds QoderCosyCreds)
 		"version":     "v1",
 		"requestId":   reqID,
 		"info":        infoB64,
-		"cosyVersion": "1.0.0",
+		"cosyVersion": "1.1.78",
 		"ideVersion":  "",
 	})
 	payloadB64 := base64.StdEncoding.EncodeToString(payloadJSON)
@@ -184,30 +188,71 @@ func buildQoderCosyHeaders(body []byte, requestURL string, creds QoderCosyCreds)
 	}
 	bodyHash := md5Hex(body)
 	bodyLength := fmt.Sprintf("%d", len(body))
+	machineToken, machineType, hostname, machineOS := qoderMachineFingerprint(machineID)
 
-	headers := map[string]string{
-		"Authorization":          "Bearer COSY." + payloadB64 + "." + sig,
-		"Cosy-Key":               cosyKeyB64,
-		"Cosy-User":              userID,
-		"Cosy-Date":              timestamp,
-		"Cosy-Version":           "1.0.0",
-		"Cosy-Machineid":         machineID,
-		"Cosy-Machinetoken":      machineID,
-		"Cosy-Machinetype":       "5",
-		"Cosy-Machineos":         "x86_64_windows",
-		"Cosy-Clienttype":        "5",
-		"Cosy-Clientip":          "127.0.0.1",
-		"Cosy-Bodyhash":          bodyHash,
-		"Cosy-Bodylength":        bodyLength,
-		"Cosy-Sigpath":           sigPath,
-		"Cosy-Data-Policy":       "disagree",
-		"Cosy-Organization-Id":   "",
-		"Cosy-Organization-Tags": "",
-		"Login-Version":          "v2",
-		"X-Request-Id":           uuid.New().String(),
+	headers := map[string]string{"Authorization": "Bearer COSY." + payloadB64 + "." + sig,
+		"Cosy-Key":              cosyKeyB64,
+		"Cosy-User":             userID,
+		"Cosy-Date":             timestamp,
+		"Cosy-Version":          "1.1.78",
+		"Cosy-MachineId":        machineID,
+		"Cosy-MachineToken":     machineToken,
+		"Cosy-MachineType":      machineType,
+		"Cosy-MachineOS":        machineOS,
+		"Cosy-MachineHostname":  hostname,
+		"Cosy-ClientType":       "5",
+		"Cosy-Data-Policy":      "agree",
+		"Cosy-Scene":            "assistant",
+		"Cosy-Business-Product": "cli",
+		"Cosy-Business-Type":    "agent",
+		"Login-Version":         "v2",
+		"X-Request-Id":          uuid.New().String(),
+		"User-Agent":            "Bun/1.4.2",
+		"traceparent":           qoderTraceparent(),
+		"Cosy-Bodyhash":         bodyHash,
+		"Cosy-Bodylength":       bodyLength,
+		"Cosy-Sigpath":          sigPath,
 	}
 
 	return headers, nil
+}
+
+// qoderMachineFingerprint derives the UMID-shaped machine triple the CLI
+// sends: a 64-char base64url token and a 16-byte hex type, stable per machine.
+func qoderMachineFingerprint(machineID string) (token, machineType, hostname, machineOS string) {
+	seed := machineID
+	if seed == "" {
+		seed = "qoder"
+	}
+	sum := sha512.Sum512([]byte("qoder-machine-token\x00" + seed))
+	token = base64.RawURLEncoding.EncodeToString(sum[:48])
+	typeSum := sha256.Sum256([]byte("qoder-machine-type\x00" + seed))
+	machineType = hex.EncodeToString(typeSum[:16])
+	hostname, _ = os.Hostname()
+	if hostname == "" {
+		hostname = "localhost"
+	}
+	osName := "linux"
+	switch runtime.GOOS {
+	case "windows":
+		osName = "win32"
+	case "darwin":
+		osName = "darwin"
+	}
+	arch := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
+	machineOS = arch + "_" + osName
+	return token, machineType, hostname, machineOS
+}
+
+// qoderTraceparent builds the W3C trace context the CLI sends per request.
+func qoderTraceparent() string {
+	var trace, span [16]byte
+	_, _ = rand.Read(trace[:])
+	_, _ = rand.Read(span[:8])
+	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(trace[:]), hex.EncodeToString(span[:8]))
 }
 
 // qoderCosyCreds reads the signing identity off the connection's
@@ -282,7 +327,7 @@ func ForwardQoder(w http.ResponseWriter, req *Request) error {
 			return nil, fmt.Errorf("build Qoder COSY headers: %w", err)
 		}
 		qoderApplyChatHeaders(headers, built)
-		resp, err := proxy.DoRequest(ctx, req.Client, http.MethodPost, targetURL, headers, encoded)
+		resp, err := proxy.SendCaseSensitive(ctx, req.Client, http.MethodPost, targetURL, headers, encoded)
 		if err != nil {
 			return nil, fmt.Errorf("ForwardQoder: %w", err)
 		}
@@ -470,10 +515,10 @@ func qoderInferenceHost(region QoderRegion, token string) string {
 	if region == QoderRegionCN {
 		return "gateway.qoder.com.cn"
 	}
-	if strings.HasPrefix(token, qoderJobTokenPrefix) {
-		return "api2.qoder.sh"
-	}
-	return "api3.qoder.sh"
+	// The official qodercli sends every inference request to api2 (MITM capture,
+	// qodercli 1.1.78); api3 treated the same request as a non-official client
+	// and answered 10605/isQueued.
+	return "api2.qoder.sh"
 }
 
 // qoderRejectMissingIdentity names the two credential problems that used to
@@ -528,7 +573,7 @@ func qoderHTTPDoer(client *http.Client) QoderDoer {
 	return func(ctx context.Context, method, rawURL string, headers map[string]string, body []byte) (int, []byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, qoderCatalogTimeout)
 		defer cancel()
-		resp, err := proxy.DoRequest(ctx, client, method, rawURL, headers, body)
+		resp, err := proxy.SendCaseSensitive(ctx, client, method, rawURL, headers, body)
 		if err != nil {
 			return 0, nil, err
 		}

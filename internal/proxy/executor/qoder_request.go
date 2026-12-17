@@ -490,7 +490,7 @@ func buildQoderChatRequestWithAttachments(ctx context.Context, body []byte, mode
 		"model_config": qoderChatModelConfig(modelConfig),
 		"business": map[string]any{
 			"product":  "cli",
-			"version":  "1.0.0",
+			"version":  "1.1.78",
 			"type":     "agent",
 			"stage":    "start",
 			"id":       uuid.NewString(),
