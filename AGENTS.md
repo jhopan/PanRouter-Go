@@ -739,23 +739,33 @@ When tasked with syncing a feature, bugfix, or provider from upstream:
      current. `GET /api/changelog` shows both, and
      `go run ./cmd/changelog-merge --tag <next> --dry-run` previews what the next
      release will contain without writing anything.
-8. **Commit and push every change — a dirty worktree has no rollback.**
-   The point is not tidiness, it is recoverability: work that exists only in the
-   working tree cannot be recovered by `git`, and one `git checkout -- <path>`,
-   `git reset --hard`, stray agent write or bad codemod deletes it permanently.
-   This repository has already been through that risk once — a full port sat as
-   ~1000 uncommitted files (624 modified, 12 renamed, 365 untracked) on `main`
-   with no remote, where a single reset would have destroyed it.
+8. **Commit locally for every change — push and release wait for an explicit order.**
+   The point of the commit is not tidiness, it is recoverability: work that
+   exists only in the working tree cannot be recovered by `git`, and one
+   `git checkout -- <path>`, `git reset --hard`, stray agent write or bad codemod
+   deletes it permanently. This repository has already been through that risk
+   once — a full port sat as ~1000 uncommitted files (624 modified, 12 renamed,
+   365 untracked) on `main` with no remote, where a single reset would have
+   destroyed it.
    - **Commit before starting the next logical change**, not at the end of the
      session. If the work is too large for one honest commit, split it by
      area (rename, sync, per-feature port, per-route batch) and commit each.
    - **Message says why, body says what proves it**: `type(scope): why` + the
      tests you ran and their result. `feat(chat): stop rotation on a 429` /
      `go test ./internal/handlers/chat -run RateLimit → ok`.
-   - **Push immediately after committing** (`git push -u origin <branch>`), so
-     the work exists somewhere other than this disk. A commit that was never
-     pushed is still one disk failure away from gone. If the repo has no remote,
-     add one before the work starts, not after it is at risk.
+   - **Local commit is the default; pushing is an operator-gated action.**
+     Do **not** run `git push`, create or update a remote branch, open/update a
+     pull request, or push a tag until the operator gives an explicit,
+     unambiguous order for that push (e.g. "push", "push ke GitHub", "buat PR").
+     A finished change stays committed on the local branch and is reported as
+     unpushed; it is never published to avoid a dirty tree. When the work is
+     done, say which commits are local-only and wait.
+   - **Release is a separate, operator-gated action.** Do not bump the version,
+     run `scripts/bump-version.sh`, edit `version.json`/`VERSION`, file
+     `CHANGELOG.md`, run `make changelog-merge`, create/push a tag, or publish a
+     GitHub release until the operator explicitly asks for a release (e.g.
+     "release", "rilis", "publish release"). A local commit is not permission to
+     release; a release is not permission to deploy.
    - **Rolling back a bad commit is `git revert`**, never a reset of published
      work: the revert keeps the evidence of what happened, and a reset on a
      shared branch breaks everyone who already pulled it.
@@ -864,6 +874,14 @@ rtk git diff
   to SSH in and change something. Read-only inspection (logs, DB queries, DNS/TLS
   probes) is fine; writing, restarting, killing, reinstalling, editing `/etc`,
   patching the DB or touching the service manager is not.
+- **"Jelaskan", "cek", and "cari tahu" are read-only orders.** When the
+  operator says any of those words (or their equivalents: "explain", "check",
+  "find out", "how does it work"), inspect and answer only. Do not edit code,
+  refactor, commit, push, bump a version, or release unless the operator
+  separately asks for a change. Report findings and stop; wait for the
+  instruction to implement. A question is not permission to change the
+  repository, just as "jelaskan" is not permission to touch a remote server
+  (see the bullet above).
 - **Never fold a deployment into a release.** A release ends at the GitHub tag.
   Installing it on a box is a separate, explicit instruction.
 - **Never add MITM or tunnel back by copying.** They are out of scope here by the
@@ -871,8 +889,9 @@ rtk git diff
   are designed deliberately.
 - **Never let a rate limit walk the pool.** See §1 drift item 2 — that pattern is
   what bans accounts. One limit, one stop.
-- **Never leave a change uncommitted and unpushed.** A working tree is not a
-  backup: `git checkout`, `git reset --hard`, a stale agent write or a bad
-  codemod deletes it with no recovery. Commit each logical change and push it
-  the same session (§7.8). A commit that was never pushed is still one disk
-  failure away from gone.
+- **Never leave a change uncommitted.** A working tree is not a backup:
+  `git checkout`, `git reset --hard`, a stale agent write or a bad codemod
+  deletes it with no recovery. Commit each logical change locally (§7.8), and
+  report it as unpushed; only push when the operator explicitly orders it.
+  A commit that was never pushed is still one disk failure away from gone, so
+  say so plainly and wait for the push order rather than publishing on your own.
