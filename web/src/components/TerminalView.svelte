@@ -15,6 +15,7 @@
   let entries = $state<ConsoleEntry[]>([])
   let logLevel = $state<string>('info')
   let levelBusy = $state(false)
+  let streamError = $state<string | null>(null)
   let seq = 0
 
   // A reconnect replays the whole buffer as "init", so the old rows have to go
@@ -22,6 +23,22 @@
   function adoptBuffer(raw: unknown[]): void {
     seq = 0
     entries = raw.map((item) => toConsoleEntry(item as Record<string, unknown>, seq++))
+  }
+
+  // The SSE stream carries the buffer as its first event, but a proxy that
+  // buffers text/event-stream can hold that event indefinitely. Read the same
+  // buffer through the plain JSON endpoint so rows appear even when the live
+  // stream is delayed or blocked.
+  async function fetchBufferedLogs(): Promise<void> {
+    const res = await fetch('/api/translator/console-logs', {
+      headers: getAuthHeaders(),
+    })
+    if (!res.ok) throw new Error(await responseErrorMessage(res, `HTTP ${res.status}`))
+    const data = await res.json()
+    if (Array.isArray(data?.logs)) {
+      adoptBuffer(data.logs)
+      streamError = null
+    }
   }
 
   async function fetchLogLevel() {
@@ -85,12 +102,16 @@
     // and error handling as the rest of the dashboard.
     const connect = async () => {
       try {
+        await fetchBufferedLogs().catch((err) => {
+          if (!cancelled) streamError = err instanceof Error ? err.message : String(err)
+        })
         controller = new AbortController()
         const res = await fetch('/api/translator/console-logs/stream', {
           headers: getAuthHeaders(),
           signal: controller.signal,
         })
         if (!res.ok) throw new Error(await responseErrorMessage(res, `HTTP ${res.status}`))
+        streamError = null
 
         const reader = res.body?.getReader()
         if (!reader) return
@@ -127,8 +148,9 @@
             }
           }
         }
-      } catch {
+      } catch (err) {
         // stream closed or aborted — reconnect below
+        if (!cancelled) streamError = err instanceof Error ? err.message : String(err)
       }
 
       if (!cancelled) setTimeout(connect, 5000)
@@ -166,6 +188,12 @@
       Clear
     </Button>
   </div>
+
+  {#if streamError}
+    <div class="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-400">
+      Live console stream unavailable: {streamError}. Showing the buffered snapshot and retrying…
+    </div>
+  {/if}
 
   <ConsoleLogStream {entries} />
 </Card>

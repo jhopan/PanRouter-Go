@@ -123,11 +123,14 @@ func HandleConsoleLogsStream(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
-	// Buffered entries first.
-	if buffered := log.ConsoleEntries(); len(buffered) > 0 {
-		if !send(map[string]any{"type": "init", "entries": buffered}) {
-			return
-		}
+	// Buffered entries first. Send init even when empty so the client knows the
+	// stream is live and has nothing to show yet.
+	buffered := log.ConsoleEntries()
+	if buffered == nil {
+		buffered = []log.ConsoleEntry{}
+	}
+	if !send(map[string]any{"type": "init", "entries": buffered}) {
+		return
 	}
 
 	ch, cancel := log.SubscribeConsole()
