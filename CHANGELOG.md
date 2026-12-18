@@ -1,5 +1,74 @@
 # Changelog
 
+## [v1.0.29] - 2026-12-18
+
+### fix(qoder): match the CLI 1.1.78 identity and fall back to the static model map
+
+The executor signed as `1.0.0` with lower-cased Cosy headers, `x86_64_windows`,
+`Cosy-Data-Policy: disagree` and `api3` for device tokens. The reference uses
+`1.1.78`, the case-sensitive `Cosy-MachineId/Token/Type/OS/Hostname` set, a
+stable UMID-shaped machine triple, `agree`, scene/business headers,
+`Login-Version: v2`, `Bun/1.4.2`, `traceparent`, and `api2` for every intl
+inference request.
+
+- `buildQoderCosyHeaders` now emits the CLI identity; `business.version` and
+  the signed `cosyVersion` report `1.1.78`.
+- Qoder base URL and model list moved to `api2.qoder.sh`.
+- `proxy.SendCaseSensitive` preserves `Cosy-MachineId` casing for the chat,
+  model list and queue-status requests; the global header path stays canonical.
+- `qoderModelConfig` falls back to the static `QODER_MODEL_MAP` minimal config
+  for catalog misses (`dfmodel_v41`, `lite`, `jmodel`, `fast`, `*_latest`, ...)
+  instead of refusing with `model_config not yet known`.
+
+Known limit: upstream still answers `10605 isQueued` (`queueType=p4`,
+`retryAfterSeconds=60`) for every model on the VPS account; qodercli 1.1.86
+also signs inference with an embedded WASM signer this Go lane does not
+implement.
+
+### feat(settings): clear all block flags and show Perch credits
+
+- **"Clear all flags (all providers)"** in Settings, backed by
+  `POST /admin/health/reset-all`. It clears every connection's block fields
+  (`modelLock_*`, `rateLimitedUntil`, `quotaExhaustedUntil`,
+  `oauthLockedUntil`, `accountLockedUntil`, `bannedUntil`, `banReason`,
+  `errorCode`, `lastError`, `lastErrorAt`), resets backoff/OAuth/ban counters
+  to 0, sets `status`/`testStatus` to `active`, and drops the in-memory plus
+  persisted KV caches (`antigravity_ineligible`, `ag_quota`, `kiro_cap`,
+  `minimax_cap`). Credentials and routing settings stay intact.
+- **Perch credit rows in the Quota Tracker**: `fetchPerchUsage` reads
+  `GET /api/perchai/account` with the CLI identity and shows the plan, the
+  Roost 5-hour and weekly USD caps with reset time, the monthly points limit
+  (`usage.monthly_pt` vs `weeklyPt`), and `creditBalancePt` as a `Credit
+  balance` row.
+
+### fix(antigravity): park Gemini quota refusals as connection errors with reset time
+
+Free Antigravity accounts share one weekly Gemini bucket, but a
+`RESOURCE_EXHAUSTED` / `Individual quota reached` refusal was treated as a
+model-scoped error, leaving the connection `active` and hiding the park.
+
+- `isAntigravityAccountQuotaRefusal` routes Antigravity Gemini quota refusals
+  into the account quota park: `testStatus: unavailable`, `status: error`,
+  `quotaExhaustedUntil`/`rateLimitedUntil` at the weekly reset, and the
+  `Quota exhausted — resets <ISO>` lastError. Claude stays model-scoped (free
+  accounts do not get it).
+- The connection API now exposes `quotaExhaustedUntil`; `normalizeConnection`
+  keeps it; `isConnectionError`/`isConnConnected` honor a live quota park; the
+  row badge shows `Quota resets in <time>` with the exact reset instant in the
+  tooltip.
+- Flagged accounts (ineligible, quota park, model lock, cooldown) are skipped
+  by the selector; the quota cache refreshes only on a 409/429 (30s throttle
+  per connection), revalidates at most every 5 minutes when an exhausted
+  account is about to be skipped, and is restored from `ag_quota` at startup —
+  no continuous quota polling.
+
+Verification: `go test ./internal/db/ ./internal/handlers/chat/
+./internal/handlers/dashboard/ ./internal/handlers/ ./internal/proxy/executor/
+./internal/proxy/ ./internal/providers/`, `go build ./...`,
+`bun run ratchet:svelte`, `bunx oxlint --deny-warnings`, `bun run build`.
+Live probe on VPS: account `adelia140845@gmail.com` still answers 429
+`QUOTA_EXHAUSTED` on `gemini-4-hydrogen-high`, resets in ~75h.
+
 ## [v1.0.28] - 2026-12-16
 
 ### feat(perch-cli): sign in from the dashboard with Google or GitHub
