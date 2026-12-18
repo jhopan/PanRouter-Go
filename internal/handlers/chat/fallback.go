@@ -499,7 +499,7 @@ func (h *ChatHandler) handleAccountFallback(
 			// selector can skip this account before spending a request
 			// (upstream applyErrorState). Only lock if error is account-scoped,
 			// not model-scoped (e.g. 401 auth issues), so unrelated models stay available.
-			if isAntigravityFingerprintRefusal(provider, errorText, ue) || isModelScopedError(ue.StatusCode, errorText, model, ue.Body) {
+			if isAntigravityFingerprintRefusal(provider, errorText, ue) || (!isAntigravityAccountQuotaRefusal(provider, model, ue, errorText, classification) && isModelScopedError(ue.StatusCode, errorText, model, ue.Body)) {
 				if recErr := h.Repo.RecordConnectionScopedError(connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
 					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
 				}
@@ -2337,6 +2337,22 @@ func isOpencodeFreeTierRefusal(provider string, ue *upstreamError) bool {
 		return bytes.Contains(ue.Body, []byte("FreeUsageLimitError"))
 	}
 	return false
+}
+
+// isAntigravityAccountQuotaRefusal reports whether an Antigravity refusal is a
+// spent Gemini quota for the whole account rather than a per-model gate. Free
+// Antigravity accounts share one weekly Gemini bucket, so "Individual quota
+// reached"/RESOURCE_EXHAUSTED on a Gemini model must park the connection in the
+// Error tab with the reset instant. Claude is skipped: free accounts do not get
+// it, and its per-model gate should stay model-scoped.
+func isAntigravityAccountQuotaRefusal(provider, model string, ue *upstreamError, errorText string, cls providers.ErrorClassification) bool {
+	if ue == nil || providers.ResolveAlias(provider) != "antigravity" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude") {
+		return false
+	}
+	return isQuotaExhaustionVerdict(ue.StatusCode, provider, errorText, ue, cls)
 }
 
 // isAntigravityFingerprintRefusal identifies the exact detail-free 429 that a

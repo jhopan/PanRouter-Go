@@ -67,6 +67,17 @@ describe('getProviderStats', () => {
     expect(stats.errorCount).toBe(2)
   })
 
+  test('counts a live quota park as an error even before testStatus flips', () => {
+    const future = new Date(Date.now() + 3600_000).toISOString()
+    const list = [
+      conn({ id: 'c1', testStatus: 'active', quotaExhaustedUntil: future }),
+      conn({ id: 'c2', testStatus: 'active', quotaExhaustedUntil: new Date(Date.now() - 3600_000).toISOString() }),
+    ]
+    const stats = getProviderStats(list, 'antigravity')
+    expect(stats.errorCount).toBe(1)
+    expect(stats.connected).toBe(1)
+  })
+
   test('counts inactive connections correctly', () => {
     const list = [
       conn({ id: 'c1', isActive: 0, testStatus: 'active' }),

@@ -59,6 +59,8 @@ export interface ProviderConnection {
   apiKeyMasked?: string
   testStatus?: string | null
   lastError?: string | null
+  rateLimitedUntil?: string | null
+  quotaExhaustedUntil?: string | null
   lastErrorModel?: string | null
   lastErrorSource?: 'chat' | null
   displayName?: string | null
@@ -1468,6 +1470,7 @@ export function normalizeConnection(c: ProviderConnection): ProviderConnection {
     lastError: normalizeLastError(c.lastError) || normalizeLastError(parsed.lastError) || null,
     errorCode: numberField(parsed, 'errorCode') ?? numberField(wire, 'errorCode'),
     rateLimitedUntil: stringField(parsed, 'rateLimitedUntil') ?? stringField(wire, 'rateLimitedUntil'),
+    quotaExhaustedUntil: stringField(parsed, 'quotaExhaustedUntil') ?? stringField(wire, 'quotaExhaustedUntil'),
     testStatus: stringField(wire, 'testStatus') || stringField(parsed, 'testStatus'),
     expiresAt: stringField(parsed, 'expiresAt'),
     lastErrorModel: stringField(parsed, 'lastErrorModel') ?? stringField(wire, 'lastErrorModel'),

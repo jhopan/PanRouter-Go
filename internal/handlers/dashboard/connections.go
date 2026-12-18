@@ -330,7 +330,7 @@ func sanitizeProviderConnection(c *models.ProviderConnection) map[string]any {
 		// Operational (non-secret) state the dashboard renders: cooldown
 		// badges (⏱), quota/rate-limit panels, model assignment. Secret
 		// keys (apiKey/accessToken/refreshToken/authToken/...) stay dropped.
-		"backoffLevel", "rateLimitedUntil", "rateLimit", "rateLimitsByModel",
+		"backoffLevel", "rateLimitedUntil", "quotaExhaustedUntil", "rateLimit", "rateLimitsByModel",
 		"freebuffModel", "assignedModel", "freebucks", "allowPrivateNetworking",
 	} {
 		if v, ok := data[f]; ok && v != nil {

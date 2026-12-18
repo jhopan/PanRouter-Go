@@ -1081,6 +1081,25 @@
       ...(typeof dataObj === 'object' && dataObj ? dataObj : {}),
       ...conn
     }
+    // A whole-account quota park names the provider's reset instant; show that
+    // before the generic cooldown timer so the Error tab says when the quota
+    // comes back without opening the Quota Tracker.
+    const quotaUntilRaw = allProps.quotaExhaustedUntil
+    const quotaUntil = quotaUntilRaw ? new Date(quotaUntilRaw as string).getTime() : 0
+    if (quotaUntil > currentTime) {
+      const diff = Math.max(0, Math.floor((quotaUntil - currentTime) / 1000))
+      const timeLeft =
+        diff < 60
+          ? `${diff}s`
+          : diff < 3600
+            ? `${Math.floor(diff / 60)}m ${diff % 60}s`
+            : `${Math.floor(diff / 3600)}h ${Math.floor((diff % 3600) / 60)}m`
+      return {
+        label: `Quota resets in ${timeLeft}`,
+        title: `Quota resets at ${new Date(quotaUntil).toLocaleString()}`,
+        isExhausted: true
+      }
+    }
     const locks = Object.entries(allProps).filter(
       ([k, v]) => (k.startsWith('modelLock_') || k === 'rateLimitedUntil') && v && new Date(v as string).getTime() > currentTime
     )

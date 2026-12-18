@@ -155,8 +155,11 @@ export function getProviderStats(
   })
 
   const total = list.length
-  const isConnConnected = (c: ProviderConnection) =>
-    c.isActive === 1 && (c.testStatus === 'active' || c.testStatus === 'passed' || (c.testStatus !== 'error' && c.testStatus !== 'failed' && !c.lastError))
+  const isConnConnected = (c: ProviderConnection) => {
+    const quotaUntil = c.quotaExhaustedUntil ? new Date(c.quotaExhaustedUntil).getTime() : 0
+    if (quotaUntil > Date.now()) return false
+    return c.isActive === 1 && (c.testStatus === 'active' || c.testStatus === 'passed' || (c.testStatus !== 'error' && c.testStatus !== 'failed' && !c.lastError))
+  }
 
   const connected = list.filter(isConnConnected).length
   const errorCount = list.filter(isConnectionError).length
@@ -170,6 +173,8 @@ export function getProviderStats(
  * banned connection is never an error — it belongs to the Banned tab instead. */
 export function isConnectionError(c: ProviderConnection): boolean {
   if (isBannedConnection(c)) return false
+  const quotaUntil = c.quotaExhaustedUntil ? new Date(c.quotaExhaustedUntil).getTime() : 0
+  if (quotaUntil > Date.now()) return true
   return c.testStatus === 'error' || c.testStatus === 'failed' || (c.testStatus !== 'active' && c.testStatus !== 'passed' && !!c.lastError)
 }
 
