@@ -872,6 +872,20 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 			json.MarshalWrite(w, map[string]string{"status": "ok"})
 		})
 
+		// Clear every block on every connection plus the persisted/in-memory
+		// quota, eligibility and cap caches. The dashboard's "Clear all flags"
+		// button calls this so a restored database starts clean.
+		r.Post("/admin/health/reset-all", func(w http.ResponseWriter, r *http.Request) {
+			count, err := repo.ClearAllConnectionFlags(r.Context())
+			if err != nil {
+				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			chat.ClearAllBlockCaches()
+			w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)
+			json.MarshalWrite(w, map[string]any{"status": "ok", "connections": count})
+		})
+
 		chatH := chat.NewChatHandler(repo, ts)
 		r.Post("/api/version/update", chatH.HandleTriggerUpdate)
 		r.Post("/api/version/auto-update", chatH.HandleToggleAutoUpdate)

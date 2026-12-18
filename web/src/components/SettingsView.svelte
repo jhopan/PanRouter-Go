@@ -10,6 +10,7 @@
     RefreshCw,
     Save,
     Shield,
+    Trash2,
     Upload,
     Zap
   } from 'lucide-svelte'
@@ -28,6 +29,7 @@
   let isSaving = $state(false)
   let resetProvider = $state('antigravity')
   let isResetting = $state(false)
+  let isClearingAll = $state(false)
 
   $effect(() => {
     formData = { ...settings }
@@ -55,6 +57,20 @@
       alert(`Failed to reset health: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       isResetting = false
+    }
+  }
+
+  async function handleClearAllFlags() {
+    if (!confirm('Clear every block flag on all connections (model locks, cooldowns, bans, verification flags, quota caches)? Credentials stay intact.')) return
+    try {
+      isClearingAll = true
+      const res = await api.clearAllFlags()
+      alert(`Cleared block flags on ${res.connections ?? 0} connections.`)
+      onRefresh()
+    } catch (err) {
+      alert(`Failed to clear flags: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      isClearingAll = false
     }
   }
 </script>
@@ -270,6 +286,21 @@
           <span>Reset Cooldown</span>
         </button>
       </div>
+
+      <button
+        type="button"
+        onclick={handleClearAllFlags}
+        disabled={isClearingAll}
+        title="Clear every model lock, cooldown, ban, verification flag and quota cache on all connections"
+        class="w-full px-4 py-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-500 font-body text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer border border-red-500/30"
+      >
+        {#if isClearingAll}
+          <Loader2 class="w-3.5 h-3.5 animate-spin" />
+        {:else}
+          <Trash2 class="w-3.5 h-3.5" />
+        {/if}
+        <span>Clear all flags (all providers)</span>
+      </button>
     </div>
     <!-- Card 3: Model Health -->
     <div class="p-6 rounded-xl bg-surface border border-border space-y-4 shadow-xl lg:col-span-2">

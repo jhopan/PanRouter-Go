@@ -137,6 +137,8 @@ func fetchProviderUsage(ctx context.Context, provider string, data map[string]an
 		return fetchMiniMaxCodeUsage(ctx, provider, accessToken, psdStr(psd, "realUserID")), true
 	case "zcode":
 		return fetchZcodeUsage(ctx, firstNonEmptyStr(accessToken, apiKey), psdStr(psd, "deviceId")), true
+	case "perch", "perch-cli":
+		return fetchPerchUsage(ctx, data), true
 	case "glm", "glm-cn":
 		return fetchGLMUsage(ctx, provider, firstNonEmptyStr(apiKey, accessToken)), true
 	default:
@@ -1084,6 +1086,102 @@ func fetchQoderUsageAt(ctx context.Context, accessToken, usageURL string) usageR
 		extra["expiresAt"] = expiresMs
 	}
 	return usageResult{quotas: quotas, extra: extra}
+}
+
+// ---------- perch: GET /api/perchai/account ----------
+
+// fetchPerchUsage reads the Perch account summary the CLI calls on start. The
+// payload carries the plan, the Roost rolling USD caps, the points meter and
+// the purchased credit balance; all of them are surfaced as quota rows.
+func fetchPerchUsage(ctx context.Context, data map[string]any) usageResult {
+	accessToken, apiKey, _ := usageCreds(data)
+	token := firstNonEmptyStr(accessToken, apiKey)
+	if token == "" {
+		return usageResult{message: "Perch usage unavailable: no access token", bare: true}
+	}
+	base := strings.TrimRight(connectionBaseURL(data), "/")
+	if base == "" {
+		base = "https://app.perchai.app"
+	}
+	status, _, out, err := usageGet(ctx, base+"/api/perchai/account", map[string]string{
+		"Authorization":  "Bearer " + token,
+		"User-Agent":     "perchai-cli/2.4.150",
+		"Accept":         "application/json",
+		"x-perch-locale": "id",
+	})
+	if err != nil {
+		return usageResult{message: fmt.Sprintf("Perch connected. Unable to fetch credits: %v", err), bare: true}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return usageResult{plan: "Perch", message: "Perch authentication expired. Reconnect this account.", bare: true}
+	}
+	if status < 200 || status >= 300 {
+		return usageResult{message: fmt.Sprintf("Perch connected. Account read returned %d.", status), bare: true}
+	}
+	body := usageJSON(out)
+	if body == nil {
+		return usageResult{message: "Perch connected. Account response was not JSON.", bare: true}
+	}
+	session, _ := body["session"].(map[string]any)
+	plan := firstNonEmptyStr(usageStr(session["planName"]), usageStr(session["planCode"]), "Perch")
+
+	quotas := map[string]any{}
+	if meter, ok := body["usageMeter"].(map[string]any); ok {
+		if rolling, ok := meter["roostRolling"].(map[string]any); ok {
+			addPerchUSDQuota(quotas, "5-hour limit", rolling, "window5hUsd", "window5hCapUsd", "window5hNextFreedAt")
+			addPerchUSDQuota(quotas, "Weekly limit", rolling, "window7dUsd", "window7dCapUsd", "window7dNextFreedAt")
+		}
+		monthlyLimit := perchMonthlyPointLimit(session)
+		usedPoints := usageNum(meter["monthlyPt"], 0)
+		if usedPoints == 0 {
+			usedPoints = usageNum(meter["weeklyPt"], 0)
+		}
+		if monthlyLimit > 0 {
+			quotas["Points"] = usageQuota(usedPoints, monthlyLimit, "")
+		} else if usedPoints > 0 {
+			quotas["Points"] = usageQuota(usedPoints, 0, "")
+		}
+	}
+
+	creditsEnabled, _ := body["creditsEnabled"].(bool)
+	balance := usageNum(body["creditBalancePt"], 0)
+	if creditsEnabled || balance > 0 {
+		quotas["Credit balance"] = map[string]any{
+			"used":            0,
+			"total":           balance,
+			"remaining":       balance,
+			"resetAt":         nil,
+			"isCreditBalance": true,
+			"currency":        "pt",
+		}
+	}
+
+	if len(quotas) == 0 {
+		return usageResult{plan: plan, message: "Perch connected. No credit or limit data reported.", bare: true}
+	}
+	return usageResult{plan: plan, quotas: quotas}
+}
+
+func addPerchUSDQuota(quotas map[string]any, name string, rolling map[string]any, usedKey, capKey, resetKey string) {
+	total := usageNum(rolling[capKey], 0)
+	if total <= 0 {
+		return
+	}
+	used := usageNum(rolling[usedKey], 0)
+	quotas[name] = usageQuota(used, total, usageResetTime(rolling[resetKey]))
+}
+
+func perchMonthlyPointLimit(session map[string]any) float64 {
+	entitlements, _ := session["entitlements"].([]any)
+	for _, raw := range entitlements {
+		entry, _ := raw.(map[string]any)
+		if usageStr(entry["key"]) != "usage.monthly_pt" {
+			continue
+		}
+		value, _ := entry["value_json"].(map[string]any)
+		return usageNum(value["limit"], 0)
+	}
+	return 0
 }
 
 // ---------- codebuddy-intl: POST billing meter ----------

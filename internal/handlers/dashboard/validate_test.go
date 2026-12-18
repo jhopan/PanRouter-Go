@@ -534,7 +534,7 @@ func TestHandleValidateProvider_QoderPATExchangesAndListsModels(t *testing.T) {
 	}
 }
 
-func TestHandleValidateProvider_QoderNonPATStaysOnApi3(t *testing.T) {
+func TestHandleValidateProvider_QoderNonPATListsModelsOnApi2(t *testing.T) {
 	calls := qoderProbeStub(t, http.StatusOK, `{"chat":[{"key":"auto"}]}`)
 
 	_, out := postValidate(t, `{"provider":"qoder","apiKey":"dt-device-token","providerSpecificData":{"userId":"user-9"}}`)
@@ -545,7 +545,7 @@ func TestHandleValidateProvider_QoderNonPATStaysOnApi3(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("expected only the model list probe, got %d: %+v", len(*calls), *calls)
 	}
-	if (*calls)[0].url != "https://api3.qoder.sh/algo/api/v2/model/list" {
+	if (*calls)[0].url != "https://api2.qoder.sh/algo/api/v2/model/list" {
 		t.Errorf("unexpected model list url %s", (*calls)[0].url)
 	}
 }

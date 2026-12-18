@@ -2506,6 +2506,10 @@ export const api = {
     request<{ status: string }>(`/admin/health/reset?provider=${encodeURIComponent(provider)}${model ? `&model=${encodeURIComponent(model)}` : ''}`, {
       method: 'POST',
     }),
+  clearAllFlags: () =>
+    request<{ status: string; connections: number }>('/admin/health/reset-all', {
+      method: 'POST',
+    }),
   getProvidersClient: async (): Promise<{ connections: ProviderConnection[] }> => {
     try {
       const res = await request<{ connections: ProviderConnection[] }>('/api/providers/client')
