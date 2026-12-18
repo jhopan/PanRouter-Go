@@ -147,6 +147,10 @@ func ClearAntigravityConnectionQuota(connectionID string) {
 		}
 	}
 	agStrikeMu.Unlock()
+
+	if kv := kvStore(); kv != nil {
+		_ = kv.DeleteKV(AgQuotaScope, connectionID)
+	}
 }
 
 // ClearAntigravityQuotaCache resets the in-memory cache (primarily for unit tests).

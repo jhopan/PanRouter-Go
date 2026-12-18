@@ -2568,6 +2568,13 @@ export const api = {
       `/api/usage/${encodeURIComponent(connectionId)}/check-release`,
       { method: 'POST' },
     ),
+  // Manual release without any provider/quota call: kind=quota drops the local
+  // quota park/cache, kind=verification drops VALIDATION_REQUIRED/RESTRICTED_AGE.
+  releaseUsage: (connectionId: string, kind: 'quota' | 'verification'): Promise<{ released: boolean; reason: string }> =>
+    request<{ released: boolean; reason: string }>(
+      `/api/usage/${encodeURIComponent(connectionId)}/release?kind=${kind}`,
+      { method: 'POST' },
+    ),
   // Codex reset credits. The list is fetched when the user opens the chooser
   // rather than with the quota poll, so the button stays cheap until it is used.
   listCodexResetCredits: (connectionId: string) =>

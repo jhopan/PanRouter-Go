@@ -11,6 +11,25 @@ import (
 	"panrouter/proxy/internal/proxy"
 )
 
+func TestAntigravityVerificationGateReadsReasonAndURL(t *testing.T) {
+	body := []byte(`{"error":{"code":403,"message":"You must verify your account to continue","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify?x=1"}}]}}`)
+	ue := &proxy.UpstreamError{StatusCode: http.StatusForbidden, Body: body}
+	reason, url := antigravityVerificationGate("antigravity", ue, extractErrorText(body))
+	if reason != "VALIDATION_REQUIRED" {
+		t.Errorf("reason = %q, want VALIDATION_REQUIRED", reason)
+	}
+	if url == "" {
+		t.Errorf("validation url missing")
+	}
+	age := &proxy.UpstreamError{StatusCode: http.StatusForbidden, Body: []byte(`{"error":{"message":"RESTRICTED_AGE"}}`)}
+	if reason, _ := antigravityVerificationGate("antigravity", age, extractErrorText(age.Body)); reason != "RESTRICTED_AGE" {
+		t.Errorf("age reason = %q, want RESTRICTED_AGE", reason)
+	}
+	if reason, _ := antigravityVerificationGate("deepseek", ue, "validation_required"); reason != "" {
+		t.Errorf("non-antigravity provider matched: %q", reason)
+	}
+}
+
 func TestAntigravityGeminiQuotaParksConnectionAsError(t *testing.T) {
 	database, cleanup := setupChatTestDB(t)
 	defer cleanup()

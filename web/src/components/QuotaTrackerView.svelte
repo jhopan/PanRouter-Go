@@ -109,7 +109,7 @@
   let connectionsLoading = $state(true)
   let deletingId = $state<string | null>(null)
   let togglingId = $state<string | null>(null)
-  let checkingReleaseId = $state<string | null>(null)
+  let releasingKey = $state<string | null>(null)
   let bulkToggling = $state(false)
 
   // Filters
@@ -731,30 +731,21 @@
     lastUpdated = new Date()
   }
 
-  // "Check & release": the server re-reads the provider's live quota and lifts
-  // the local block only when the account is really serving again. A refusal
-  // (still exhausted, still needs verification) is reported on the row instead
-  // of silently refreshing, which is how the operator learns the account needs
-  // a browser re-verification rather than more waiting.
-  async function handleCheckRelease(conn: ProviderConnection): Promise<void> {
-    if (checkingReleaseId) return
-    checkingReleaseId = conn.id
+  // Manual release: no provider call and no quota refresh. kind=quota drops
+  // the local quota/cache park, kind=verification drops the VALIDATION_REQUIRED
+  // / RESTRICTED_AGE flag. The next real request decides the account's fate.
+  async function handleRelease(conn: ProviderConnection, kind: 'quota' | 'verification'): Promise<void> {
+    if (releasingKey) return
+    releasingKey = `${conn.id}:${kind}`
     quotaErrors = { ...quotaErrors, [conn.id]: '' }
     try {
-      const result = await api.checkReleaseUsage(conn.id)
-      if (!result.released) {
-        quotaErrors = {
-          ...quotaErrors,
-          [conn.id]: result.reason || 'The account is still blocked',
-        }
-      }
-      await fetchQuota(conn.id, conn.provider, { force: true })
-      lastUpdated = new Date()
+      const result = await api.releaseUsage(conn.id, kind)
+      alert(result.reason || 'Released')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      quotaErrors = { ...quotaErrors, [conn.id]: message || 'Failed to check the account' }
+      quotaErrors = { ...quotaErrors, [conn.id]: message || 'Failed to release the account' }
     } finally {
-      checkingReleaseId = null
+      releasingKey = null
     }
   }
 
@@ -1532,20 +1523,35 @@
                   </button>
                 {/if}
 
-                <!-- Check & release: re-read the live quota and unlock the
-                     account when the provider is serving it again. -->
+                <!-- Manual release: no quota/provider call. One button drops the
+                     local quota/cache park, the other drops the verification
+                     flag (VALIDATION_REQUIRED / RESTRICTED_AGE). -->
                 <button
                   type="button"
-                  onclick={() => handleCheckRelease(conn)}
-                  disabled={isLoading || rowBusy || checkingReleaseId === conn.id}
-                  aria-label="Check and release"
-                  title="Check & release: read the live quota and unlock the account if the provider is serving it again"
+                  onclick={() => handleRelease(conn, 'quota')}
+                  disabled={isLoading || rowBusy || releasingKey === `${conn.id}:quota`}
+                  aria-label="Release quota block"
+                  title="Release quota block (local only, no quota refresh)"
                   class="flex h-8 w-8 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface-3 hover:text-text-main disabled:opacity-50 cursor-pointer"
                 >
                   <span
-                    class="material-symbols-outlined text-[18px] {checkingReleaseId === conn.id
+                    class="material-symbols-outlined text-[18px] {releasingKey === `${conn.id}:quota`
                       ? 'animate-spin'
                       : ''}">lock_open</span
+                  >
+                </button>
+                <button
+                  type="button"
+                  onclick={() => handleRelease(conn, 'verification')}
+                  disabled={isLoading || rowBusy || releasingKey === `${conn.id}:verification`}
+                  aria-label="Release verification flag"
+                  title="Release verification flag (VALIDATION_REQUIRED / RESTRICTED_AGE, local only)"
+                  class="flex h-8 w-8 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface-3 hover:text-text-main disabled:opacity-50 cursor-pointer"
+                >
+                  <span
+                    class="material-symbols-outlined text-[18px] {releasingKey === `${conn.id}:verification`
+                      ? 'animate-spin'
+                      : ''}">verified_user</span
                   >
                 </button>
 

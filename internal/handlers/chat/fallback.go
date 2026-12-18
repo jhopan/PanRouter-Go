@@ -518,6 +518,17 @@ func (h *ChatHandler) handleAccountFallback(
 				}
 				h.getSessionAffinity().EvictConnection(connObj.ID)
 			}
+			// A verification gate (VALIDATION_REQUIRED / RESTRICTED_AGE) is a
+			// property of the account, not a transient throttle: record it as an
+			// error with the verification reason so the dashboard's Error tab
+			// shows the account without another quota refresh.
+			if reason, validationURL := antigravityVerificationGate(provider, ue, errorText); reason != "" {
+				until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
+				RecordAntigravityEligibility(connObj.ID, &AntigravityEligibility{ReasonCode: reason, ValidationURL: validationURL})
+				if markErr := h.Repo.MarkConnectionVerificationRequired(connObj.ID, reason, "Verification required ("+reason+")", validationURL, until); markErr != nil {
+					log.Warn("fallback", "mark verification required failed", "conn", connObj.ID, "error", markErr)
+				}
+			}
 			// The reset instant belongs in the line, not just the duration: "locked
 			// for 406715s" leaves the operator working out whether that is a month
 			// or a year (upstream prints `until <iso>` next to the seconds).
@@ -2337,6 +2348,31 @@ func isOpencodeFreeTierRefusal(provider string, ue *upstreamError) bool {
 		return bytes.Contains(ue.Body, []byte("FreeUsageLimitError"))
 	}
 	return false
+}
+
+// antigravityVerificationGate reads the browser-verification reason and link
+// out of an Antigravity refusal. The JSON details decide when present; the
+// prose fallback covers bodies that carry only the reason sentence.
+func antigravityVerificationGate(provider string, ue *upstreamError, errorText string) (reason, validationURL string) {
+	if providers.ResolveAlias(provider) != "antigravity" || ue == nil {
+		return "", ""
+	}
+	if verdict := AntigravityVerdictFromErrorBody(ue.Body); verdict != nil && !verdict.Eligible {
+		reason = verdict.ReasonCode
+		validationURL = verdict.ValidationURL
+	}
+	lower := strings.ToLower(errorText)
+	switch {
+	case strings.Contains(lower, "restricted_age") || strings.Contains(lower, "restricted age"):
+		if reason == "" {
+			reason = "RESTRICTED_AGE"
+		}
+	case strings.Contains(lower, "validation_required") || strings.Contains(lower, "verify your account to continue"):
+		if reason == "" {
+			reason = "VALIDATION_REQUIRED"
+		}
+	}
+	return reason, validationURL
 }
 
 // isAntigravityAccountQuotaRefusal reports whether an Antigravity refusal is a

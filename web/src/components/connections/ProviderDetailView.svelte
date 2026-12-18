@@ -4193,6 +4193,21 @@
                           {/if}
                           {lastErr}
                         </span>
+                        {#if typeof conn.providerSpecificData?.verificationReason === 'string' && conn.providerSpecificData.verificationReason}
+                          <span class="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0">
+                            {conn.providerSpecificData.verificationReason}
+                          </span>
+                        {/if}
+                        {#if appealUrl(conn)}
+                          <a
+                            href={appealUrl(conn)}
+                            target="_blank"
+                            rel="noreferrer"
+                            class="shrink-0 text-[11px] font-semibold underline hover:no-underline"
+                          >
+                            Verify
+                          </a>
+                        {/if}
                       </div>
                     {/if}
                     <!-- Proxy detail line: pool/legacy label, masked endpoint, no_proxy -->

@@ -6,9 +6,11 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"panrouter/proxy/internal/handlers/chat"
 	"panrouter/proxy/internal/handlerutil"
+	"panrouter/proxy/internal/log"
 	"panrouter/proxy/internal/models"
 )
 
@@ -137,6 +139,9 @@ func (h *DashboardHandler) checkAndRelease(ctx context.Context, conn *models.Pro
 			reason := usage.ineligible.ReasonCode
 			if reason == "" {
 				reason = "VALIDATION_REQUIRED"
+			}
+			if markErr := h.Repo.MarkConnectionVerificationRequired(conn.ID, reason, "Verification required ("+reason+")", usage.ineligible.ValidationURL, time.Now().UTC().Add(24*time.Hour)); markErr != nil {
+				log.Warn("dashboard", "mark verification required failed", "connection", conn.ID, "error", markErr)
 			}
 			if usage.ineligible.ValidationURL != "" {
 				return releaseResult{reason: "Still needs verification (" + reason + ") — open the verification link, then check again", quotas: usage.quotas}, nil

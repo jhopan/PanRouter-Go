@@ -380,6 +380,7 @@ func sanitizeProviderConnection(c *models.ProviderConnection) map[string]any {
 			// secret, and without them the Codex model-scope editor reopens with
 			// every box unchecked even though the pin was saved.
 			"enabledModels",
+			"verificationReason", "verificationUrl",
 		} {
 			if v, ok := psd[f]; ok && v != nil {
 				out[f] = v

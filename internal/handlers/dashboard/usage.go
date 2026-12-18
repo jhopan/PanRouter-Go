@@ -154,6 +154,15 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 			// healthy or no-opinion reading releases a stale flag. Upstream
 			// records the verdict at exactly this point (usage.js).
 			chat.RecordAntigravityEligibility(conn.ID, res.ineligible)
+			if res.ineligible != nil && !res.ineligible.Eligible {
+				reason := res.ineligible.ReasonCode
+				if reason == "" {
+					reason = "VALIDATION_REQUIRED"
+				}
+				if markErr := h.Repo.MarkConnectionVerificationRequired(conn.ID, reason, "Verification required ("+reason+")", res.ineligible.ValidationURL, time.Now().UTC().Add(24*time.Hour)); markErr != nil {
+					log.Warn("dashboard", "mark verification required failed", "connection", conn.ID, "error", markErr)
+				}
+			}
 			handlerutil.WriteJSON(w, http.StatusOK, res.toResponse())
 			return
 		}

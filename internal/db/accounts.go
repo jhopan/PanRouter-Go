@@ -397,6 +397,10 @@ func (r *Repo) ReleaseConnectionBlocks(connID string) error {
 	dataMap["lastErrorAt"] = nil
 	dataMap["testStatus"] = "active"
 	dataMap["backoffLevel"] = 0
+	if psd, ok := dataMap["providerSpecificData"].(map[string]any); ok {
+		delete(psd, "verificationReason")
+		delete(psd, "verificationUrl")
+	}
 
 	encoded, err := json.Marshal(dataMap)
 	if err != nil {

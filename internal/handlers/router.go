@@ -211,6 +211,7 @@ func SetupRoutes(r routeRegistrar, repo *db.Repo, ts *TokenSaverConfig) *chat.Ch
 	// "Check & release": read the provider's live quota and lift the block
 	// when the provider says the account is usable again.
 	r.Post("/api/usage/{connectionId}/check-release", dashH.HandleCheckRelease)
+	r.Post("/api/usage/{connectionId}/release", dashH.HandleReleaseUsage)
 	r.Post("/api/usage/{connectionId}/codex-reset-credits", dashH.HandleConsumeCodexResetCredit)
 	// Claude reset credits (Anthropic program cedar_ember): the list the
 	// dashboard offers, then the spend. Upstream's resource name is
@@ -388,6 +389,7 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	// "Check & release": read the provider's live quota and lift the block
 	// when the provider says the account is usable again.
 	r.Post("/api/usage/{connectionId}/check-release", dashH.HandleCheckRelease)
+	r.Post("/api/usage/{connectionId}/release", dashH.HandleReleaseUsage)
 	r.Post("/api/usage/{connectionId}/codex-reset-credits", dashH.HandleConsumeCodexResetCredit)
 	// Claude reset credits (Anthropic program cedar_ember): the list the
 	// dashboard offers, then the spend. Upstream's resource name is

@@ -353,6 +353,7 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 		// "Check & release": read the provider's live quota and lift the block
 		// when the provider says the account is usable again.
 		r.Post("/usage/{connectionId}/check-release", h.HandleCheckRelease)
+		r.Post("/usage/{connectionId}/release", h.HandleReleaseUsage)
 
 		// GLM Reset Cards (Z.ai international). Only for provider == "glm".
 		r.Get("/usage/{connectionId}/glm-reset-cards", h.HandleGetGLMResetCards)
