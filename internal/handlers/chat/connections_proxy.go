@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"crypto/sha256"
 	json "encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"panrouter/proxy/internal/constants"
 	"panrouter/proxy/internal/log"
 	"panrouter/proxy/internal/models"
 	internalproxy "panrouter/proxy/internal/proxy"
@@ -30,6 +32,16 @@ const strictCachePrefix = "strict\x00"
 // vercel.app deployment is recognised as a relay — so the two variants must not
 // share a cache entry.
 const relayCachePrefix = "relay\x00"
+
+// tokenCacheSuffix keeps two pools with the same URL and different relay tokens
+// from sharing a cached transport. It hashes the token so the raw secret never
+// sits in a map key.
+func tokenCacheSuffix(token string) string {
+	if strings.TrimSpace(token) == "" {
+		return ""
+	}
+	return fmt.Sprintf("\x00tok:%x", sha256.Sum256([]byte(strings.TrimSpace(token))))
+}
 
 var (
 	proxyClientsMu sync.RWMutex
@@ -97,6 +109,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 
 	var proxyURLStr string
 	var proxyType string
+	var relayToken string
 	// The row's own flag, which the pool below may override. Seeding it here is
 	// what makes a legacy connection's strict setting mean anything: the
 	// declaration alone would leave it false for every connection that is not
@@ -133,6 +146,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 		}
 		proxyType = pool.Type
 		strictProxy = pool.StrictProxy
+		relayToken = pool.RelayToken
 		// Name the pool for the log line. The lookup already happened, so this
 		// costs nothing, and "Vercel Relay" answers a question a UUID cannot.
 		connData.ResolvedProxyPool = pool.Name
@@ -147,7 +161,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 			// itself — leaves through the relay without provider-specific code.
 			// The dial moves; the request keeps the URL it was built for.
 			logProxyOnce(connData.ProxyPoolID, proxyURLStr, proxyType)
-			return h.relayClient(proxyURLStr), nil
+			return h.relayClientWithToken(proxyURLStr, relayToken, strictProxy), nil
 		}
 	}
 
@@ -214,9 +228,9 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 
 	if proxyType == "http" || proxyType == "socks5" || proxyType == "socks" || proxyType == "" ||
 		strings.HasPrefix(parsedURL.Scheme, "http") || strings.HasPrefix(parsedURL.Scheme, "socks") {
-		cacheKey := proxyURLStr
+		cacheKey := proxyURLStr + tokenCacheSuffix(relayToken)
 		if strictProxy {
-			cacheKey = strictCachePrefix + proxyURLStr
+			cacheKey = strictCachePrefix + cacheKey
 		}
 		proxyClientsMu.RLock()
 		client, ok := proxyClients[cacheKey]
@@ -241,12 +255,17 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 		}
 
 		baseTransport := internalproxy.NewSafeTransportForProxy(parsedURL.String())
+		var roundTripper http.RoundTripper = baseTransport
+		if strings.TrimSpace(relayToken) != "" {
+			baseTransport = internalproxy.NewSafeTransportForProxyWithToken(parsedURL.String(), relayToken)
+			roundTripper = internalproxy.WithProxyRelayAuth(baseTransport, relayToken)
+		}
 		var timeout time.Duration
 		if h.Client != nil {
 			timeout = h.Client.Timeout
 		}
 		client = &http.Client{
-			Transport: baseTransport,
+			Transport: roundTripper,
 			Timeout:   timeout,
 		}
 		if strictProxy {
@@ -272,7 +291,14 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 // each pins a transport and its idle sockets — and the cache is the same map,
 // namespaced so a relay and an HTTP proxy on one URL cannot share an entry.
 func (h *ChatHandler) relayClient(relayURL string) *http.Client {
-	cacheKey := relayCachePrefix + relayURL
+	return h.relayClientWithToken(relayURL, "", false)
+}
+
+func (h *ChatHandler) relayClientWithToken(relayURL, relayToken string, strictProxy bool) *http.Client {
+	cacheKey := relayCachePrefix + relayURL + tokenCacheSuffix(relayToken)
+	if strictProxy {
+		cacheKey = strictCachePrefix + cacheKey
+	}
 	proxyClientsMu.RLock()
 	client, ok := proxyClients[cacheKey]
 	proxyClientsMu.RUnlock()
@@ -285,10 +311,6 @@ func (h *ChatHandler) relayClient(relayURL string) *http.Client {
 	if client, ok = proxyClients[cacheKey]; ok {
 		return client
 	}
-	base := h.Client
-	if base == nil {
-		base = http.DefaultClient
-	}
 	if len(proxyClients) >= maxProxyClients {
 		for victimURL, victim := range proxyClients {
 			victim.CloseIdleConnections()
@@ -296,8 +318,16 @@ func (h *ChatHandler) relayClient(relayURL string) *http.Client {
 			break
 		}
 	}
-	clone := *base
-	clone.Transport = internalproxy.RelayTransport(relayURL, base.Transport)
+	// Relay traffic dials the relay itself, so it must not inherit a fallback
+	// transport that could replay a relay refusal from the host's own IP.
+	clone := http.Client{}
+	if h.Client != nil {
+		clone.Timeout = h.Client.Timeout
+	}
+	clone.Transport = internalproxy.RelayTransportWithToken(relayURL, relayToken, constants.DefaultHTTPTransportConfig.NewTransport())
+	if strictProxy {
+		clone.Transport = internalproxy.ForbidDirectReplay(&clone).Transport
+	}
 	proxyClients[cacheKey] = &clone
 	return &clone
 }

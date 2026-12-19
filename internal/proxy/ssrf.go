@@ -447,3 +447,53 @@ func NewSafeTransportForProxy(proxyURL string) *http.Transport {
 	t.DialContext = newSafeDialerForProxy(ambientProxyAllowlist()).DialContext
 	return t
 }
+
+// NewSafeTransportForProxyWithToken adds x-relay-auth to the HTTP CONNECT
+// request a relay HTTP proxy receives. The header is only put on CONNECT; the
+// tunneled HTTPS request is untouched, so the upstream provider never sees it.
+func NewSafeTransportForProxyWithToken(proxyURL, relayToken string) *http.Transport {
+	t := NewSafeTransportForProxy(proxyURL)
+	if token := strings.TrimSpace(relayToken); token != "" {
+		t.ProxyConnectHeader = http.Header{"X-Relay-Auth": {token}}
+	}
+	return t
+}
+
+// WithProxyRelayAuth adds x-relay-auth to plain HTTP requests sent through a
+// relay's forward-proxy (absolute-form) path. HTTPS requests are left alone:
+// their CONNECT request already carries ProxyConnectHeader, and adding the
+// token to the inner request would leak it to the upstream provider. Any
+// caller-supplied x-relay-auth is stripped from non-http requests for the same
+// reason.
+func WithProxyRelayAuth(base http.RoundTripper, relayToken string) http.RoundTripper {
+	token := strings.TrimSpace(relayToken)
+	if token == "" {
+		return base
+	}
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &proxyRelayAuthTransport{base: base, token: token}
+}
+
+type proxyRelayAuthTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *proxyRelayAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil {
+		return t.base.RoundTrip(req)
+	}
+	if req.URL != nil && req.URL.Scheme == "http" {
+		clone := req.Clone(req.Context())
+		clone.Header.Set("x-relay-auth", t.token)
+		return t.base.RoundTrip(clone)
+	}
+	if req.Header.Get("x-relay-auth") != "" {
+		clone := req.Clone(req.Context())
+		clone.Header.Del("x-relay-auth")
+		return t.base.RoundTrip(clone)
+	}
+	return t.base.RoundTrip(req)
+}

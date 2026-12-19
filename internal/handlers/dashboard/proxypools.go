@@ -126,6 +126,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		NoProxy     string   `json:"noProxy"`
 		StrictProxy bool     `json:"strictProxy"`
 		IsActive    bool     `json:"isActive"`
+		RelayToken  string   `json:"relayToken"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -149,6 +150,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		NoProxy:     req.NoProxy,
 		Type:        req.Type,
 		StrictProxy: req.StrictProxy,
+		RelayToken:  req.RelayToken,
 	}
 
 	created, err := h.Repo.InsertProxyPool(poolData)
@@ -239,7 +241,7 @@ func (h *DashboardHandler) HandleTestProxyPool(w http.ResponseWriter, r *http.Re
 	// headers. Dialing them via http.ProxyURL breaks with
 	// "malformed HTTP status code", so they get the upstream relay test.
 	if pool.IsEdgeRelay() {
-		h.testRelayPool(w, r, id, targetURL)
+		h.testRelayPool(w, r, id, targetURL, pool.RelayToken)
 		return
 	}
 
@@ -253,6 +255,9 @@ func (h *DashboardHandler) HandleTestProxyPool(w http.ResponseWriter, r *http.Re
 		Proxy:             http.ProxyURL(proxyParsed),
 		DisableKeepAlives: true,
 	}
+	if strings.TrimSpace(pool.RelayToken) != "" {
+		tr.ProxyConnectHeader = http.Header{"X-Relay-Auth": {strings.TrimSpace(pool.RelayToken)}}
+	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{
 		Transport: tr,
@@ -263,13 +268,13 @@ func (h *DashboardHandler) HandleTestProxyPool(w http.ResponseWriter, r *http.Re
 	// proxy as dead. Fall back to a Cloudflare endpoint before giving up. The
 	// reported latency always belongs to the attempt that decided the
 	// outcome, so a slow primary failure never inflates a fast fallback.
-	ok, latencyMs, primaryErr := probeViaProxy(r.Context(), client, h.primaryProbeURL())
+	ok, latencyMs, primaryErr := probeViaProxy(r.Context(), client, h.primaryProbeURL(), pool.RelayToken)
 	if ok {
 		h.writeProbeResult(w, id, true, latencyMs, "")
 		return
 	}
 
-	ok, latencyMs, secondaryErr := probeViaProxy(r.Context(), client, h.secondaryProbeURL())
+	ok, latencyMs, secondaryErr := probeViaProxy(r.Context(), client, h.secondaryProbeURL(), pool.RelayToken)
 	if ok {
 		h.writeProbeResult(w, id, true, latencyMs, "")
 		return
@@ -280,10 +285,15 @@ func (h *DashboardHandler) HandleTestProxyPool(w http.ResponseWriter, r *http.Re
 
 // probeViaProxy runs one GET through the proxy and reports the round-trip
 // latency of that single attempt.
-func probeViaProxy(ctx context.Context, client *http.Client, probeURL string) (ok bool, latencyMs int64, err error) {
+func probeViaProxy(ctx context.Context, client *http.Client, probeURL, relayToken string) (ok bool, latencyMs int64, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return false, 0, err
+	}
+	// CONNECT requests carry the token via ProxyConnectHeader; plain HTTP
+	// absolute-form probes need it on the request itself.
+	if strings.TrimSpace(relayToken) != "" && req.URL != nil && req.URL.Scheme == "http" {
+		req.Header.Set("x-relay-auth", strings.TrimSpace(relayToken))
 	}
 
 	start := time.Now()
@@ -353,7 +363,7 @@ func (h *DashboardHandler) secondaryProbeURL() string {
 // testRelayPool tests a deploy-relay pool (vercel/cloudflare/deno) the way
 // upstream does: a plain GET to the relay URL with x-relay-target and
 // x-relay-path headers (mirrors testVercelRelay in the Next.js dashboard).
-func (h *DashboardHandler) testRelayPool(w http.ResponseWriter, r *http.Request, id, relayURL string) {
+func (h *DashboardHandler) testRelayPool(w http.ResponseWriter, r *http.Request, id, relayURL, relayToken string) {
 	start := time.Now()
 	finish := func(ok bool, errStr string) {
 		latencyMs := time.Since(start).Milliseconds()
@@ -385,6 +395,9 @@ func (h *DashboardHandler) testRelayPool(w http.ResponseWriter, r *http.Request,
 	}
 	req.Header.Set("x-relay-target", "https://httpbin.org")
 	req.Header.Set("x-relay-path", "/get")
+	if strings.TrimSpace(relayToken) != "" {
+		req.Header.Set("x-relay-auth", strings.TrimSpace(relayToken))
+	}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 	}

@@ -24,7 +24,10 @@ type ProxyPool struct {
 	Type        string   `json:"type"`     // "http", "vercel", "cloudflare", "deno", "netlify"
 	NoProxy     string   `json:"noProxy"`
 	StrictProxy bool     `json:"strictProxy"`
-	index       uint64   // atomic counter for round-robin
+	// RelayToken is the per-pool x-relay-auth secret. It is runtime-only and
+	// never serialized; API responses expose hasRelayToken instead.
+	RelayToken string `json:"-"`
+	index      uint64 // atomic counter for round-robin
 }
 
 // IsEdgeRelay reports whether a pool is an edge relay (vercel/cloudflare/deno/
@@ -135,6 +138,8 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	if pool.Strategy == "" {
 		pool.Strategy = "round-robin"
 	}
+	wrapped, ciphertext := r.proxyPoolSecretPair(poolID)
+	pool.RelayToken = r.openProxyPoolToken(raw, wrapped, ciphertext)
 
 	if cached, ok := proxyPoolCache.Load(poolID); ok {
 		if pool, ok := cached.(*ProxyPool); ok {
@@ -171,6 +176,9 @@ type ProxyPoolData struct {
 	StrictProxy  bool    `json:"strictProxy"`
 	LastTestedAt *string `json:"lastTestedAt"`
 	LastError    *string `json:"lastError"`
+	// RelayToken is write-only: sealed into the proxyPools token columns (or
+	// legacy plaintext when the vault is disabled) and never marshaled here.
+	RelayToken string `json:"-"`
 }
 
 // InsertProxyPool inserts a new proxy pool row and returns the pool object in
@@ -182,27 +190,58 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal pool data: %w", err)
 	}
-	_, err = r.db.Exec(
-		`INSERT INTO proxyPools (id, isActive, testStatus, data, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, 1, "unknown", string(dataBytes), now, now,
-	)
+	dataMap := map[string]any{}
+	if err := json.Unmarshal(dataBytes, &dataMap); err != nil {
+		return nil, fmt.Errorf("unmarshal pool data: %w", err)
+	}
+	wrapped, ciphertext, plaintext := "", "", ""
+	hasToken := strings.TrimSpace(d.RelayToken) != ""
+	if hasToken {
+		if err := r.ensureProxyPoolSecretColumns(); err != nil {
+			return nil, err
+		}
+		wrapped, ciphertext, plaintext, err = r.sealProxyPoolToken(d.RelayToken)
+		if err != nil {
+			return nil, err
+		}
+		dataMap["hasRelayToken"] = true
+		if plaintext != "" {
+			dataMap["relayToken"] = plaintext
+		}
+		dataBytes, err = json.Marshal(dataMap)
+		if err != nil {
+			return nil, fmt.Errorf("marshal pool data: %w", err)
+		}
+	}
+	if ciphertext != "" {
+		_, err = r.db.Exec(
+			`INSERT INTO proxyPools (id, isActive, testStatus, data, createdAt, updatedAt, relayTokenWrappedDEK, relayTokenCiphertext) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, 1, "unknown", string(dataBytes), now, now, wrapped, ciphertext,
+		)
+	} else {
+		_, err = r.db.Exec(
+			`INSERT INTO proxyPools (id, isActive, testStatus, data, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, 1, "unknown", string(dataBytes), now, now,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("insert proxy pool: %w", err)
 	}
 	r.invalidateActivePoolIDs()
 	return map[string]any{
-		"id":           id,
-		"name":         d.Name,
-		"proxyUrl":     d.ProxyURL,
-		"noProxy":      d.NoProxy,
-		"type":         d.Type,
-		"strictProxy":  d.StrictProxy,
-		"isActive":     true,
-		"testStatus":   "unknown",
-		"lastTestedAt": nil,
-		"lastError":    nil,
-		"createdAt":    now,
-		"updatedAt":    now,
+		"id":            id,
+		"name":          d.Name,
+		"proxyUrl":      d.ProxyURL,
+		"noProxy":       d.NoProxy,
+		"type":          d.Type,
+		"strictProxy":   d.StrictProxy,
+		"isActive":      true,
+		"testStatus":    "unknown",
+		"hasRelayToken": hasToken,
+		"lastTestedAt":  nil,
+		"lastError":     nil,
+		"createdAt":     now,
+		"updatedAt":     now,
 	}, nil
 }
 
@@ -246,6 +285,7 @@ func (r *Repo) ListProxyPools() ([]map[string]any, error) {
 		poolData["testStatus"] = testStatus.String
 		poolData["createdAt"] = createdAt
 		poolData["updatedAt"] = updatedAt
+		redactProxyPoolMap(poolData)
 		list = append(list, poolData)
 	}
 	if err := rows.Err(); err != nil {
@@ -352,13 +392,16 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 	if err != nil {
 		return err
 	}
-	var existing map[string]any
+	existing := map[string]any{}
 	_ = json.Unmarshal([]byte(dataStr), &existing)
 	if existing == nil {
-		existing = make(map[string]any)
+		existing = map[string]any{}
 	}
+	newToken := ""
+	clearToken := false
 	for k, v := range updates {
-		if k == "isActive" {
+		switch k {
+		case "isActive":
 			if b, ok := v.(bool); ok {
 				if b {
 					isActive = 1
@@ -366,18 +409,60 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 					isActive = 0
 				}
 			}
-		} else if k == "testStatus" {
+		case "testStatus":
 			if s, ok := v.(string); ok {
 				testStatus = s
 			}
-		} else if k != "id" && k != "createdAt" && k != "updatedAt" {
-			existing[k] = v
+		case "relayToken":
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				newToken = strings.TrimSpace(s)
+			}
+		case "clearRelayToken":
+			if b, ok := v.(bool); ok && b {
+				clearToken = true
+			}
+		case "hasRelayToken":
+			// Derived flag, never accepted from a caller.
+		default:
+			if k != "id" && k != "createdAt" && k != "updatedAt" {
+				existing[k] = v
+			}
+		}
+	}
+	wrapped, ciphertext := "", ""
+	tokenChanged := newToken != "" || clearToken
+	if tokenChanged {
+		if err := r.ensureProxyPoolSecretColumns(); err != nil {
+			return err
+		}
+		if newToken != "" {
+			var plaintext string
+			var err error
+			wrapped, ciphertext, plaintext, err = r.sealProxyPoolToken(newToken)
+			if err != nil {
+				return err
+			}
+			delete(existing, "relayToken")
+			existing["hasRelayToken"] = true
+			if plaintext != "" {
+				existing["relayToken"] = plaintext
+			}
+		} else {
+			delete(existing, "relayToken")
+			delete(existing, "hasRelayToken")
 		}
 	}
 	updatedBytes, _ := json.Marshal(existing)
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = r.db.Exec(`UPDATE proxyPools SET data = ?, isActive = ?, testStatus = ?, updatedAt = ? WHERE id = ?`,
-		string(updatedBytes), isActive, testStatus, now, id)
+	if tokenChanged {
+		_, err = r.db.Exec(
+			`UPDATE proxyPools SET data = ?, isActive = ?, testStatus = ?, updatedAt = ?, relayTokenWrappedDEK = ?, relayTokenCiphertext = ? WHERE id = ?`,
+			string(updatedBytes), isActive, testStatus, now, wrapped, ciphertext, id,
+		)
+	} else {
+		_, err = r.db.Exec(`UPDATE proxyPools SET data = ?, isActive = ?, testStatus = ?, updatedAt = ? WHERE id = ?`,
+			string(updatedBytes), isActive, testStatus, now, id)
+	}
 	proxyPoolCache.Delete(id)
 	r.invalidateActivePoolIDs()
 	return err

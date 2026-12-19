@@ -392,7 +392,7 @@ func (h *DashboardHandler) testSingleConnection(ctx context.Context, conn *model
 	if data.AllowPrivateNetworking {
 		ctx = proxy.WithAllowPrivateNetworking(ctx)
 	}
-	client, proxyURL := h.probeHTTPClient(data, raw)
+	client, proxyURL, relayToken := h.probeHTTPClientWithToken(data, raw)
 	if client == nil && proxyURL == "" && conn != nil && h.Repo != nil {
 		ch := &chat.ChatHandler{Repo: h.Repo, Client: &http.Client{Timeout: connectionProbeTimeout}}
 		resolved, rerr := ch.ResolveClientForStoredConnection(conn)
@@ -402,7 +402,7 @@ func (h *DashboardHandler) testSingleConnection(ctx context.Context, conn *model
 		client = resolved
 	}
 	if proxyURL != "" {
-		if err := probeProxyURL(ctx, proxyURL); err != nil {
+		if err := probeProxyURL(ctx, proxyURL, relayToken); err != nil {
 			return probeOutcome{message: err.Error()}
 		}
 	}
@@ -424,12 +424,18 @@ func (h *DashboardHandler) testSingleConnection(ctx context.Context, conn *model
 // previously returned nil here, which made every "Test Connection" on a
 // relayed connection run straight at the provider from the host's own IP.
 func (h *DashboardHandler) probeHTTPClient(data connectionProbeData, raw map[string]any) (*http.Client, string) {
+	client, proxyURL, _ := h.probeHTTPClientWithToken(data, raw)
+	return client, proxyURL
+}
+
+func (h *DashboardHandler) probeHTTPClientWithToken(data connectionProbeData, raw map[string]any) (*http.Client, string, string) {
 	poolID := psdStr(data.ProviderSpecificData, "proxyPoolId")
 	if poolID == "" {
 		poolID = psdStr(raw, "proxyPoolId")
 	}
 
 	var proxyURLStr string
+	var relayToken string
 	edgeRelay := false
 	strictProxy := data.StrictProxy
 	if poolID != "" && h.Repo != nil {
@@ -437,6 +443,7 @@ func (h *DashboardHandler) probeHTTPClient(data connectionProbeData, raw map[str
 			proxyURLStr = pool.NextURL()
 			edgeRelay = pool.IsEdgeRelay()
 			strictProxy = pool.StrictProxy
+			relayToken = pool.RelayToken
 		}
 	}
 	if proxyURLStr == "" {
@@ -461,27 +468,36 @@ func (h *DashboardHandler) probeHTTPClient(data connectionProbeData, raw map[str
 		}
 	}
 	if proxyURLStr == "" {
-		return nil, ""
+		return nil, "", ""
 	}
 	if edgeRelay {
-		return &http.Client{
+		client := &http.Client{
 			Timeout:   connectionProbeTimeout,
-			Transport: proxy.RelayTransport(proxyURLStr, constants.DefaultHTTPTransportConfig.NewTransport()),
-		}, ""
+			Transport: proxy.RelayTransportWithToken(proxyURLStr, relayToken, constants.DefaultHTTPTransportConfig.NewTransport()),
+		}
+		if strictProxy {
+			client = proxy.ForbidDirectReplay(client)
+		}
+		return client, "", relayToken
 	}
 
 	if _, err := url.Parse(proxyURLStr); err != nil {
-		return nil, ""
+		return nil, "", ""
 	}
 	tr := proxy.NewSafeTransportForProxy(proxyURLStr)
+	var roundTripper http.RoundTripper = tr
+	if strings.TrimSpace(relayToken) != "" {
+		tr = proxy.NewSafeTransportForProxyWithToken(proxyURLStr, relayToken)
+		roundTripper = proxy.WithProxyRelayAuth(tr, relayToken)
+	}
 	client := &http.Client{
-		Transport: tr,
+		Transport: roundTripper,
 		Timeout:   connectionProbeTimeout,
 	}
 	if strictProxy {
 		client = proxy.ForbidDirectReplay(client)
 	}
-	return client, proxyURLStr
+	return client, proxyURLStr, relayToken
 }
 
 // probeUpstreamURL is the provider endpoint a probe should be aimed at, from
@@ -504,14 +520,14 @@ func probeUpstreamURL(data connectionProbeData, raw map[string]any) string {
 
 // probeProxyURL pre-checks a proxy before probing through it (upstream runs
 // testProxyUrl and marks the connection broken when the proxy itself is down).
-func probeProxyURL(ctx context.Context, proxyURLStr string) error {
+func probeProxyURL(ctx context.Context, proxyURLStr, relayToken string) error {
 	if _, err := url.Parse(proxyURLStr); err != nil {
 		return fmt.Errorf("invalid proxy URL format")
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectionProxyProbeTimeout)
 	defer cancel()
 
-	tr := proxy.NewSafeTransportForProxy(proxyURLStr)
+	tr := proxy.NewSafeTransportForProxyWithToken(proxyURLStr, relayToken)
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   connectionProxyProbeTimeout,

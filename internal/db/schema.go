@@ -384,6 +384,10 @@ var goOnlyColumns = [][3]string{
 	{"providerConnections", "tokenCiphertext", "TEXT DEFAULT ''"},
 	{"providerConnections", "refreshWrappedDEK", "TEXT DEFAULT ''"},
 	{"providerConnections", "refreshCiphertext", "TEXT DEFAULT ''"},
+	// Per-pool relay auth token (x-relay-auth), sealed with the same vault as
+	// provider credentials when ROUTER_MASTER_KEY is configured.
+	{"proxyPools", "relayTokenWrappedDEK", "TEXT DEFAULT ''"},
+	{"proxyPools", "relayTokenCiphertext", "TEXT DEFAULT ''"},
 	// F-1 Rate Limiting per-key
 	{"apiKeys", "rateLimitRPM", "INTEGER DEFAULT 0"},
 	{"apiKeys", "rateLimitTPM", "INTEGER DEFAULT 0"},

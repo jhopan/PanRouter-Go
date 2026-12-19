@@ -70,6 +70,8 @@
   let showRelayMenu = $state(false)
   let editingPool = $state<ProxyPool | null>(null)
   let formData = $state<PoolForm>(normalizeFormData())
+  let relayTokenInput = $state('')
+  let clearRelayToken = $state(false)
   let batchImportText = $state('')
   let vercelForm = $state({ vercelToken: '', projectName: 'vercel-relay' })
   let cloudflareForm = $state({ accountId: '', apiToken: '', projectName: 'cloudflare-relay' })
@@ -185,6 +187,8 @@
   function resetForm() {
     editingPool = null
     formData = normalizeFormData()
+    relayTokenInput = ''
+    clearRelayToken = false
   }
 
   function openCreateModal(tab: 'single' | 'bulk' = 'single') {
@@ -197,6 +201,8 @@
   function openEditModal(pool: ProxyPool) {
     editingPool = pool
     formData = normalizeFormData(pool)
+    relayTokenInput = ''
+    clearRelayToken = false
     formTab = 'single'
     showFormModal = true
   }
@@ -252,13 +258,16 @@
   }
 
   async function handleSave() {
-    const payload = {
+    const payload: Partial<ProxyPool> = {
       name: formData.name.trim(),
       proxyUrl: formData.proxyUrl.trim(),
       noProxy: formData.noProxy.trim(),
       isActive: formData.isActive === true,
       strictProxy: formData.strictProxy === true,
     }
+    const relayToken = relayTokenInput.trim()
+    if (relayToken) payload.relayToken = relayToken
+    else if (clearRelayToken) payload.clearRelayToken = true
     if (!payload.name || !payload.proxyUrl) return
     saving = true
     try {
@@ -724,6 +733,21 @@
 {#snippet singleFields()}
   <Input label="Name" bind:value={formData.name} placeholder="Office Proxy" />
   <Input label="Proxy URL" bind:value={formData.proxyUrl} placeholder="http://127.0.0.1:7897" />
+  <div>
+    <Input
+      label="Relay Auth Token (x-relay-auth)"
+      type="password"
+      bind:value={relayTokenInput}
+      placeholder={editingPool?.hasRelayToken ? 'Saved — leave blank to keep' : 'Optional'}
+      hint="Sent only to this relay's CONNECT/relay requests; never shown again after saving."
+    />
+    {#if editingPool?.hasRelayToken}
+      <label class="mt-2 flex items-center gap-2 text-xs text-text-muted cursor-pointer">
+        <input type="checkbox" bind:checked={clearRelayToken} class="size-4 accent-brand-500 cursor-pointer" />
+        Clear saved relay token
+      </label>
+    {/if}
+  </div>
   <Input
     label="No Proxy"
     bind:value={formData.noProxy}

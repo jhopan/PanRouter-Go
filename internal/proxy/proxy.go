@@ -243,18 +243,30 @@ func proxyURLFor(client *http.Client) string {
 	if client == nil {
 		return ""
 	}
-	tr, ok := client.Transport.(*http.Transport)
-	if !ok || tr.Proxy == nil {
+	return transportProxyURL(client.Transport)
+}
+
+func transportProxyURL(rt http.RoundTripper) string {
+	switch t := rt.(type) {
+	case *http.Transport:
+		if t.Proxy == nil {
+			return ""
+		}
+		// A fixed Proxy func is an *url.URL under the hood, so asking it about a
+		// throwaway URL reveals the destination without touching the network.
+		req := &http.Request{URL: &url.URL{Scheme: "https", Host: "proxy-target.invalid"}}
+		u, err := t.Proxy(req)
+		if err != nil || u == nil {
+			return ""
+		}
+		return u.String()
+	case *proxyRelayAuthTransport:
+		return transportProxyURL(t.base)
+	case forbidDirectReplayTransport:
+		return transportProxyURL(t.base)
+	default:
 		return ""
 	}
-	// A fixed Proxy func is an *url.URL under the hood, so asking it about a
-	// throwaway URL reveals the destination without touching the network.
-	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "proxy-target.invalid"}}
-	u, err := tr.Proxy(req)
-	if err != nil || u == nil {
-		return ""
-	}
-	return u.String()
 }
 
 // isCertificateFailure reports whether err is a TLS chain verification
@@ -388,7 +400,10 @@ func doRequestOnce(ctx context.Context, client *http.Client, method, url string,
 		// grounds: the direct replay below would answer the request from the
 		// host's real IP while the dashboard still shows it as proxied.
 		if strictOnly(req.Context()) || forbidsDirectReplay(client) || proxiesViaAssignment(client) {
-			return nil, fmt.Errorf("assigned proxy failed, refusing to route direct (%w): %w", err, ErrStrictProxyRequired)
+			if err != nil {
+				return nil, fmt.Errorf("assigned proxy failed, refusing to route direct (%w): %w", err, ErrStrictProxyRequired)
+			}
+			return nil, fmt.Errorf("assigned proxy failed (HTTP %d), refusing to route direct: %w", resp.StatusCode, ErrStrictProxyRequired)
 		}
 		log.Warn("proxy", "request through the proxy failed, retrying direct", "url", url, "error", err)
 		if resp, err = replayDirect(ctx, method, url, headers, body); err != nil {

@@ -643,6 +643,10 @@ export interface ProxyPool {
   urls?: string[]
   noProxy?: string
   strictProxy?: boolean
+  hasRelayToken?: boolean
+  /** Write-only: sent to set/replace the per-pool x-relay-auth token. Never returned by the API. */
+  relayToken?: string
+  clearRelayToken?: boolean
   isActive: boolean
   testStatus?: 'passed' | 'failed' | 'unknown' | string
   latency?: number

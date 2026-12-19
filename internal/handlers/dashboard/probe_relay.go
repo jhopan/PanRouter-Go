@@ -41,7 +41,7 @@ func splitRelayTarget(rawURL string) (probeRelayTarget, bool) {
 // twice over: it can pass while production traffic through the relay fails, and
 // it can fail while the relay path is healthy — and it publishes the operator's
 // egress IP on the very request they ran to confirm a proxy was in place.
-func newProbeRelayClient(relayURL, upstreamURL string) *http.Client {
+func newProbeRelayClient(relayURL, upstreamURL string, relayToken ...string) *http.Client {
 	relay, err := url.Parse(strings.TrimSpace(relayURL))
 	if err != nil || relay.Host == "" {
 		return nil
@@ -50,14 +50,19 @@ func newProbeRelayClient(relayURL, upstreamURL string) *http.Client {
 	if !ok {
 		return nil
 	}
+	token := ""
+	if len(relayToken) > 0 {
+		token = strings.TrimSpace(relayToken[0])
+	}
 	return &http.Client{
 		Timeout: connectionProbeTimeout,
 		Transport: &probeRelayRoundTripper{
 			// Its own transport with Proxy unset: the relay host is dialed
 			// directly, and an ambient HTTP_PROXY must not intercept it.
-			base:   constants.DefaultHTTPTransportConfig.NewTransport(),
-			relay:  relay,
-			target: target,
+			base:       constants.DefaultHTTPTransportConfig.NewTransport(),
+			relay:      relay,
+			target:     target,
+			relayToken: token,
 		},
 	}
 }
@@ -66,9 +71,10 @@ func newProbeRelayClient(relayURL, upstreamURL string) *http.Client {
 // names the real destination in headers, which is exactly what the chat
 // pipeline does for a relayed connection.
 type probeRelayRoundTripper struct {
-	base   http.RoundTripper
-	relay  *url.URL
-	target probeRelayTarget
+	base       http.RoundTripper
+	relay      *url.URL
+	target     probeRelayTarget
+	relayToken string
 }
 
 func (t *probeRelayRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -88,5 +94,9 @@ func (t *probeRelayRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 	relayed.RequestURI = ""
 	relayed.Header.Set("x-relay-target", t.target.origin)
 	relayed.Header.Set("x-relay-path", t.target.path)
+	relayed.Header.Del("x-relay-auth")
+	if t.relayToken != "" {
+		relayed.Header.Set("x-relay-auth", t.relayToken)
+	}
 	return base.RoundTrip(relayed)
 }

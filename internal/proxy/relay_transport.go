@@ -36,6 +36,13 @@ import (
 // that is an executor which routed itself, and re-stamping it would overwrite
 // the lane it deliberately chose.
 func RelayTransport(relayURL string, base http.RoundTripper) http.RoundTripper {
+	return RelayTransportWithToken(relayURL, "", base)
+}
+
+// RelayTransportWithToken is RelayTransport with the pool's x-relay-auth token.
+// An empty token leaves the header absent; a non-empty token is sent only to
+// this relay and is never carried by a direct provider request.
+func RelayTransportWithToken(relayURL, relayToken string, base http.RoundTripper) http.RoundTripper {
 	relay, err := url.Parse(strings.TrimSpace(relayURL))
 	if err != nil || relay.Host == "" {
 		return base
@@ -43,12 +50,13 @@ func RelayTransport(relayURL string, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &relayTransport{base: base, relay: relay}
+	return &relayTransport{base: base, relay: relay, relayToken: strings.TrimSpace(relayToken)}
 }
 
 type relayTransport struct {
-	base  http.RoundTripper
-	relay *url.URL
+	base       http.RoundTripper
+	relay      *url.URL
+	relayToken string
 }
 
 func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -59,10 +67,17 @@ func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// the first cut of this transport had.
 	if relayed.Header.Get("x-relay-target") == "" {
 		// The destination is the URL the caller built, in full: a provider that
-		// appends its own lane path, or a signed request whose path is part of the
-		// signature, keeps it.
+		// appends its own lane path, or a signed request whose path is part of
+		// the signature, keeps it.
 		relayed.Header.Set("x-relay-target", req.URL.Scheme+"://"+req.URL.Host)
 		relayed.Header.Set("x-relay-path", requestPath(req.URL))
+	}
+	// The auth token belongs to this relay only. Drop any caller-supplied value
+	// first, then attach the configured pool token so one pool's token cannot
+	// leak into another relay or upstream request.
+	relayed.Header.Del("x-relay-auth")
+	if t.relayToken != "" {
+		relayed.Header.Set("x-relay-auth", t.relayToken)
 	}
 
 	// The dial goes to the relay's own path, which for a Netlify deployment is

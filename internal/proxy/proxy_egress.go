@@ -39,6 +39,12 @@ func transportProxyIsAssigned(rt http.RoundTripper) bool {
 		// ambient proxy through its own Direct leg. Base is the path the caller
 		// chose, so that is the one to inspect.
 		return transportProxyIsAssigned(t.Base)
+	case *proxyRelayAuthTransport:
+		return transportProxyIsAssigned(t.base)
+	case forbidDirectReplayTransport:
+		return transportProxyIsAssigned(t.base)
+	case *relayTransport:
+		return true
 	default:
 		return false
 	}
