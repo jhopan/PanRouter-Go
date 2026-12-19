@@ -1,5 +1,28 @@
 # Changelog
 
+## [v1.0.30] - 2026-12-19
+
+### feat(proxypools): add per-pool x-relay-auth secret and transport support
+
+- Added per-pool `relayToken` (`x-relay-auth`) sealed with Vault (`relayTokenWrappedDEK` / `relayTokenCiphertext` on `proxyPools`, plaintext fallback when vault is disabled) and redacted from API responses/UI in favor of `hasRelayToken`.
+- `RelayTransportWithToken` sends `x-relay-auth` only when configured and strips caller-supplied values; `NewSafeTransportForProxyWithToken` (`ProxyConnectHeader`) and `WithProxyRelayAuth` send it on HTTP `CONNECT` and plain `http://` proxy requests while stripping it on `https://` inner requests so it never leaks to upstream.
+- `strictProxy: true` stays enforced via `ForbidDirectReplay` on both relay and HTTP proxy paths.
+- Dashboard **Proxy Pools** modal adds a password input for `Relay Auth Token (x-relay-auth)` and a `Clear saved relay token` toggle when editing.
+
+### feat(antigravity): show verification flags in Error tab and release manually
+
+- `VALIDATION_REQUIRED` and `RESTRICTED_AGE` now record `testStatus: error`, `status: error`, `errorCode: 403`, 24h `rateLimitedUntil`, and `providerSpecificData.verificationReason` / `verificationUrl` so flagged accounts show in the **Error** tab with a **Verify** link without refreshing quota.
+- Replaced Quota Tracker's single **Check & release** button with two local-only release buttons (**Release quota block** and **Release verification flag**) backed by `POST /api/usage/{connectionId}/release?kind=quota|verification`, making no provider quota calls.
+
+### fix(console-log): seed from the JSON buffer and surface stream errors
+
+- `TerminalView.svelte` now fetches `GET /api/translator/console-logs` before opening the SSE stream and renders an amber warning banner instead of silently staying blank when SSE is buffered or fails.
+- `HandleConsoleLogsStream` always sends an `init` event on connect, even when the buffer is empty.
+
+### fix(combos): wire manual model picker and add empty-state button
+
+- Wired `onOpenModelPicker={() => openModelPicker('combo')}` into `CreateComboModal` in `CombosView.svelte` so **Add Models Manually** opens `ModelPickerModal`, and added an **Add Model** button to the empty models state.
+
 ## [v1.0.29] - 2026-12-18
 
 ### fix(qoder): match the CLI 1.1.78 identity and fall back to the static model map
