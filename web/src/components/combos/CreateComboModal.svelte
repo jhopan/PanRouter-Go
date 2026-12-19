@@ -682,6 +682,14 @@
         <div class="text-center py-4 border border-dashed border-black/10 dark:border-white/10 rounded-lg bg-black/[0.01] dark:bg-white/[0.01]">
           <Layers class="w-6 h-6 text-text-muted mx-auto mb-1 opacity-50" />
           <p class="text-xs text-text-muted">No models added yet</p>
+          <button
+            type="button"
+            onclick={onOpenModelPicker}
+            class="mt-2 inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-brand-500 hover:bg-brand-500/10 transition-colors cursor-pointer"
+          >
+            <Plus class="w-3 h-3" />
+            <span>Add Model</span>
+          </button>
         </div>
       {:else}
         <div class="flex flex-col gap-1 max-h-[55vh] overflow-y-auto sm:max-h-[350px]">

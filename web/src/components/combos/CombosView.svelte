@@ -732,6 +732,7 @@
     responseGraceMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenGraceMs : undefined}
     onClose={closeModal}
     onSave={handleSaveCombo}
+    onOpenModelPicker={() => openModelPicker('combo')}
     onUpdateModels={(newModels) => (modalModels = newModels)}
   />
 {/key}
