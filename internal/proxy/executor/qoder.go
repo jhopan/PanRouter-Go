@@ -167,7 +167,7 @@ func buildQoderCosyHeaders(body []byte, requestURL string, creds QoderCosyCreds)
 		"version":     "v1",
 		"requestId":   reqID,
 		"info":        infoB64,
-		"cosyVersion": "1.1.78",
+		"cosyVersion": "1.1.86",
 		"ideVersion":  "",
 	})
 	payloadB64 := base64.StdEncoding.EncodeToString(payloadJSON)
@@ -190,14 +190,16 @@ func buildQoderCosyHeaders(body []byte, requestURL string, creds QoderCosyCreds)
 	bodyLength := fmt.Sprintf("%d", len(body))
 	machineToken, machineType, hostname, machineOS := qoderMachineFingerprint(machineID)
 
-	headers := map[string]string{"Authorization": "Bearer COSY." + payloadB64 + "." + sig,
+	headers := map[string]string{
+		"Authorization":         "Bearer COSY." + payloadB64 + "." + sig,
 		"Cosy-Key":              cosyKeyB64,
 		"Cosy-User":             userID,
 		"Cosy-Date":             timestamp,
-		"Cosy-Version":          "1.1.78",
+		"Cosy-Version":          "1.1.86",
 		"Cosy-MachineId":        machineID,
 		"Cosy-MachineToken":     machineToken,
 		"Cosy-MachineType":      machineType,
+		"Cosy-MachineCode":      machineType,
 		"Cosy-MachineOS":        machineOS,
 		"Cosy-MachineHostname":  hostname,
 		"Cosy-ClientType":       "5",
@@ -625,6 +627,12 @@ func qoderApplyChatHeaders(headers map[string]string, built qoderBuiltChat) {
 	headers["X-Model-Key"] = built.QoderKey
 	headers["X-Model-Source"] = qoderModelSource(built)
 	headers["Accept-Encoding"] = "identity"
+	if reqSetID := qoderPayloadString(built.Payload, "request_set_id"); reqSetID != "" {
+		headers["X-RequestSet-ID"] = reqSetID
+	}
+	if sessID := qoderPayloadString(built.Payload, "session_id"); sessID != "" {
+		headers["X-Session-ID"] = sessID
+	}
 }
 
 // qoderModelSource is the catalogue entry's `source`, defaulting to "system"

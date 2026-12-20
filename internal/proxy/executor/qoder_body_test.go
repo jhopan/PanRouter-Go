@@ -335,7 +335,23 @@ func TestForwardQoder_SendsEncodeFlagAndRequiredHeaders(t *testing.T) {
 
 	// The plaintext is recoverable only through the inverse transform, which
 	// is what makes this an encoding rather than an opaque blob.
-	qoderDecodeCaptured(t, got.Body)
+	payload := qoderDecodeCaptured(t, got.Body)
+	business, _ := payload["business"].(map[string]any)
+	if business["version"] != "1.1.86" {
+		t.Errorf("business.version = %v, want 1.1.86", business["version"])
+	}
+	if gotReqSet := got.Headers.Get("X-RequestSet-ID"); gotReqSet != payload["request_set_id"] {
+		t.Errorf("X-RequestSet-ID = %q, want %v", gotReqSet, payload["request_set_id"])
+	}
+	if gotSess := got.Headers.Get("X-Session-ID"); gotSess != payload["session_id"] {
+		t.Errorf("X-Session-ID = %q, want %v", gotSess, payload["session_id"])
+	}
+	if gotCode := got.Headers.Get("Cosy-MachineCode"); gotCode == "" {
+		t.Errorf("Cosy-MachineCode = %q, want non-empty", gotCode)
+	}
+	if gotVer := got.Headers.Get("Cosy-Version"); gotVer != "1.1.86" {
+		t.Errorf("Cosy-Version = %q, want 1.1.86", gotVer)
+	}
 }
 
 // A model the account's catalogue does not publish must fail with a message

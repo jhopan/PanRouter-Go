@@ -42,6 +42,12 @@ func TestBuildQoderCosyHeaders_SignsRequestedPath(t *testing.T) {
 	if headers["Cosy-Key"] == "" || headers["Cosy-Date"] == "" {
 		t.Errorf("missing COSY key/date headers: %v", headers)
 	}
+	if headers["Cosy-Version"] != "1.1.86" {
+		t.Errorf("Cosy-Version = %q, want 1.1.86", headers["Cosy-Version"])
+	}
+	if headers["Cosy-MachineCode"] == "" || headers["Cosy-MachineCode"] != headers["Cosy-MachineType"] {
+		t.Errorf("Cosy-MachineCode = %q, want same non-empty fingerprint as Cosy-MachineType (%q)", headers["Cosy-MachineCode"], headers["Cosy-MachineType"])
+	}
 }
 
 // A fabricated user id is what made every Qoder request fail with

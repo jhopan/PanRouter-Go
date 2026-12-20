@@ -452,7 +452,7 @@ func qoderFetchQueueStatus(ctx context.Context, client *http.Client, chatTargetU
 
 	pollCtx, cancel := context.WithTimeout(ctx, qoderCatalogTimeout)
 	defer cancel()
-	resp, err := proxy.DoRequest(pollCtx, client, http.MethodGet, statusURL, headers, nil)
+	resp, err := proxy.SendCaseSensitive(pollCtx, client, http.MethodGet, statusURL, headers, nil)
 	if err != nil {
 		return nil, false
 	}
