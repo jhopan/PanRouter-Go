@@ -63,6 +63,14 @@ func TestClearExpiredConnectionErrors(t *testing.T) {
 				`"modelLock_gpt-4":%q}`, past, past, past, future),
 			wantCleared: false,
 		},
+		{
+			name: "expired verification park is cleared",
+			raw: fmt.Sprintf(`{"rateLimitedUntil":%q,`+
+				`"lastError":{"message":"Verification required (VALIDATION_REQUIRED)"},`+
+				`"errorCode":403,"testStatus":"error","status":"error",`+
+				`"providerSpecificData":{"verificationReason":"VALIDATION_REQUIRED","verificationUrl":"https://accounts.google.com/verify"}}`, past),
+			wantCleared: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -98,6 +106,14 @@ func TestClearExpiredConnectionErrors(t *testing.T) {
 				}
 				if level, _ := data["backoffLevel"].(float64); level != 0 {
 					t.Errorf("backoffLevel = %v, want 0", data["backoffLevel"])
+				}
+				if psd, _ := data["providerSpecificData"].(map[string]any); len(psd) > 0 {
+					if _, ok := psd["verificationReason"]; ok {
+						t.Errorf("verificationReason survived expired-park cleanup: %v", psd)
+					}
+					if _, ok := psd["verificationUrl"]; ok {
+						t.Errorf("verificationUrl survived expired-park cleanup: %v", psd)
+					}
 				}
 			} else if _, ok := data["lastError"]; !ok {
 				t.Errorf("lastError was cleared on a case that must keep it: %v", data)

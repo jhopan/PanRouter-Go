@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"panrouter/proxy/internal/handlers/chat"
 )
@@ -268,5 +269,79 @@ func TestHandleGetConnectionUsage_AntigravityFreshVerdictWins(t *testing.T) {
 	}
 	if entry := chat.GetAntigravityIneligibility(connID); entry == nil {
 		t.Error("a flagged reading did not record the flag")
+	}
+}
+
+func TestHandleGetConnectionUsage_HealthyReadingClearsVerificationPark(t *testing.T) {
+	fastQuotaGate(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1internal:loadCodeAssist":
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj","currentTier":{"name":"Free"},"allowedTiers":[{"tierId":"free-tier"}]}`))
+		case r.URL.Path == "/v1internal:fetchAvailableModels":
+			_, _ = w.Write([]byte(`{"models":{"gemini-3.8-flash-high":{"quotaInfo":{"remainingFraction":0.5}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	prevProd, prevDaily := antigravityDashboardBaseURL, antigravityDailyBaseURL
+	antigravityDashboardBaseURL, antigravityDailyBaseURL = srv.URL, srv.URL
+	t.Cleanup(func() {
+		antigravityDashboardBaseURL, antigravityDailyBaseURL = prevProd, prevDaily
+	})
+
+	repo, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	const connID = "ag-verify-clear"
+	if err := repo.CreateProviderConnectionFull(
+		connID, "antigravity", "oauth", connID, nil, `{"accessToken":"tok","projectId":"proj"}`,
+	); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	if err := repo.MarkConnectionVerificationRequired(
+		connID, "VALIDATION_REQUIRED", "Verification required (VALIDATION_REQUIRED)",
+		"https://accounts.google.com/verify", time.Now().UTC().Add(24*time.Hour),
+	); err != nil {
+		t.Fatalf("mark verification park: %v", err)
+	}
+	chat.ClearAntigravityIneligibleCache()
+	t.Cleanup(chat.ClearAntigravityIneligibleCache)
+	chat.RecordAntigravityEligibility(connID, &chat.AntigravityEligibility{ReasonCode: "VALIDATION_REQUIRED"})
+
+	router := setupTestRouter(repo)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/usage/"+connID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	conn, err := repo.GetProviderConnectionByID(connID)
+	if err != nil || conn == nil {
+		t.Fatalf("reload connection: %v", err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal([]byte(conn.Data), &data); err != nil {
+		t.Fatalf("decode connection data: %v", err)
+	}
+	if data["status"] != "active" || data["testStatus"] != "active" {
+		t.Errorf("status = %v/%v, want active/active", data["status"], data["testStatus"])
+	}
+	if data["rateLimitedUntil"] != nil || data["lastError"] != nil || data["errorCode"] != nil {
+		t.Errorf("verification park survived healthy reading: %v", data)
+	}
+	if psd, _ := data["providerSpecificData"].(map[string]any); len(psd) > 0 {
+		if _, ok := psd["verificationReason"]; ok {
+			t.Errorf("verificationReason survived healthy reading: %v", psd)
+		}
+		if _, ok := psd["verificationUrl"]; ok {
+			t.Errorf("verificationUrl survived healthy reading: %v", psd)
+		}
+	}
+	if entry := chat.GetAntigravityIneligibility(connID); entry != nil {
+		t.Errorf("in-memory verification flag survived healthy reading: %+v", entry)
 	}
 }

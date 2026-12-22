@@ -73,3 +73,66 @@ func (r *Repo) MarkConnectionVerificationRequired(connID, reason, message, valid
 	}
 	return nil
 }
+
+// ClearConnectionVerificationPark removes the browser-verification park
+// (VALIDATION_REQUIRED / RESTRICTED_AGE) once a healthy reading proves the
+// account is usable again. It leaves quota parks and model locks alone.
+func (r *Repo) ClearConnectionVerificationPark(connID string) error {
+	if connID == "" {
+		return nil
+	}
+	var rawData string
+	if err := r.db.QueryRow("SELECT data FROM providerConnections WHERE id = ?", connID).Scan(&rawData); err != nil {
+		return fmt.Errorf("clear verification park %s: %w", connID, err)
+	}
+	data := map[string]any{}
+	if strings.TrimSpace(rawData) != "" {
+		if err := json.Unmarshal([]byte(rawData), &data); err != nil {
+			return fmt.Errorf("clear verification park %s: %w", connID, err)
+		}
+	}
+	psd, _ := data["providerSpecificData"].(map[string]any)
+	reason, _ := psd["verificationReason"].(string)
+	reason = strings.TrimSpace(reason)
+	message := connectionLastErrorText(data)
+	if reason == "" && !isVerificationErrorText(message) {
+		return nil
+	}
+	if psd != nil {
+		delete(psd, "verificationReason")
+		delete(psd, "verificationUrl")
+		if len(psd) == 0 {
+			delete(data, "providerSpecificData")
+		} else {
+			data["providerSpecificData"] = psd
+		}
+	}
+	if isVerificationErrorText(message) || (reason != "" && message == "") {
+		data["rateLimitedUntil"] = nil
+		data["lastError"] = nil
+		data["lastErrorAt"] = nil
+		data["errorCode"] = nil
+		data["status"] = "active"
+		data["testStatus"] = "active"
+		data["backoffLevel"] = 0
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("clear verification park %s: %w", connID, err)
+	}
+	if _, err := r.db.Exec(
+		"UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?",
+		string(encoded), nowUTC(), connID,
+	); err != nil {
+		return fmt.Errorf("clear verification park %s: %w", connID, err)
+	}
+	return nil
+}
+
+func isVerificationErrorText(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "verification_required") ||
+		strings.Contains(lower, "verification required") ||
+		strings.Contains(lower, "restricted_age") ||
+		strings.Contains(lower, "verify your account")
+}

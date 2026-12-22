@@ -116,6 +116,10 @@ func (r *Repo) ClearExpiredConnectionErrors(ctx context.Context, now time.Time) 
 		data["testStatus"] = providers.StatusActive
 		data["status"] = providers.StatusActive
 		data["backoffLevel"] = 0
+		if psd, ok := data["providerSpecificData"].(map[string]any); ok {
+			delete(psd, "verificationReason")
+			delete(psd, "verificationUrl")
+		}
 
 		encoded, err := json.Marshal(data)
 		if err != nil {
@@ -164,7 +168,7 @@ func expiredQuotaOrRateError(data map[string]any, now time.Time) bool {
 		}
 	}
 	text := connectionLastErrorText(data)
-	if providers.LooksLikeQuotaExhausted(text) || providers.LooksLikeRateLimited(text) {
+	if providers.LooksLikeQuotaExhausted(text) || providers.LooksLikeRateLimited(text) || isVerificationErrorText(text) {
 		return true
 	}
 	switch code := data["errorCode"].(type) {

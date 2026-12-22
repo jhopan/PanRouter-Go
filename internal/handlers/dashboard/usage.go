@@ -154,6 +154,12 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 			// healthy or no-opinion reading releases a stale flag. Upstream
 			// records the verdict at exactly this point (usage.js).
 			chat.RecordAntigravityEligibility(conn.ID, res.ineligible)
+			healthyEligibility := res.ineligible != nil && res.ineligible.Eligible
+			if healthyEligibility || (res.ineligible == nil && res.message == "") {
+				if clearErr := h.Repo.ClearConnectionVerificationPark(conn.ID); clearErr != nil {
+					log.Warn("dashboard", "clear verification park failed", "connection", conn.ID, "error", clearErr)
+				}
+			}
 			if res.ineligible != nil && !res.ineligible.Eligible {
 				reason := res.ineligible.ReasonCode
 				if reason == "" {

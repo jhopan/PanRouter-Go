@@ -174,12 +174,15 @@ func (r *Repo) ClearConnectionRateLimit(connID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.Exec(
 		`UPDATE providerConnections
-		 SET data = json_set(data,
+		 SET data = json_remove(json_set(data,
 		   '$.rateLimitedUntil', NULL,
 		   '$.quotaExhaustedUntil', NULL,
 		   '$.lastError', NULL,
 		   '$.status', 'active',
+		   '$.testStatus', 'active',
 		   '$.backoffLevel', 0),
+		   '$.providerSpecificData.verificationReason',
+		   '$.providerSpecificData.verificationUrl'),
 		     updatedAt = ?
 		 WHERE id = ?`,
 		now, connID,
