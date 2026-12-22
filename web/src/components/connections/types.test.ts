@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { getIconPath, getProviderStats, providerAuthTypes } from './types'
+import { getIconPath, getProviderStats, isLimitConnection, isVerificationRequired, providerAuthTypes } from './types'
 import type { ProviderConnection } from '../../api/client'
 
 function conn(overrides: Partial<ProviderConnection> = {}): ProviderConnection {
@@ -76,6 +76,26 @@ describe('getProviderStats', () => {
     const stats = getProviderStats(list, 'antigravity')
     expect(stats.errorCount).toBe(1)
     expect(stats.connected).toBe(1)
+  })
+
+  test('separates quota/rate limits from verification and bans', () => {
+    const future = new Date(Date.now() + 3600_000).toISOString()
+    const quota = conn({ id: 'q1', testStatus: 'error', quotaExhaustedUntil: future, lastError: 'Quota exhausted' })
+    const rate = conn({ id: 'r1', testStatus: 'error', lastError: '429 Too Many Requests' })
+    const verify = conn({
+      id: 'v1',
+      testStatus: 'error',
+      lastError: 'Verification required (VALIDATION_REQUIRED)',
+      providerSpecificData: { verificationReason: 'VALIDATION_REQUIRED' },
+    })
+    const banned = conn({ id: 'b1', testStatus: 'error', lastError: 'Your account has been suspended' })
+
+    expect(isLimitConnection(quota)).toBe(true)
+    expect(isLimitConnection(rate)).toBe(true)
+    expect(isLimitConnection(verify)).toBe(false)
+    expect(isLimitConnection(banned)).toBe(false)
+    expect(isVerificationRequired(verify)).toBe(true)
+    expect(isVerificationRequired(quota)).toBe(false)
   })
 
   test('counts inactive connections correctly', () => {

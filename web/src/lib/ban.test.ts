@@ -31,6 +31,12 @@ describe('isBannedConnection', () => {
     ).toBe(true)
   })
 
+  test('flags account suspended and deactivated sentences', () => {
+    expect(isBannedConnection(conn({ lastError: 'Your account has been suspended' }))).toBe(true)
+    expect(isBannedConnection(conn({ lastError: 'Account suspended by Google' }))).toBe(true)
+    expect(isBannedConnection(conn({ lastError: 'account has been deactivated' }))).toBe(true)
+  })
+
   test('does not flag tos_violation alone', () => {
     expect(isBannedConnection(conn({ lastError: 'tos_violation: something else' }))).toBe(false)
   })

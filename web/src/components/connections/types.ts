@@ -178,6 +178,37 @@ export function isConnectionError(c: ProviderConnection): boolean {
   return c.testStatus === 'error' || c.testStatus === 'failed' || (c.testStatus !== 'active' && c.testStatus !== 'passed' && !!c.lastError)
 }
 
+/** Google's browser-verification gates belong to Error, not to Limit. */
+export function isVerificationRequired(c: ProviderConnection): boolean {
+  const reason = c.providerSpecificData?.verificationReason
+  if (typeof reason === 'string' && reason.trim()) return true
+  const err = (c.lastError || '').toLowerCase()
+  return (
+    err.includes('validation_required') ||
+    err.includes('restricted_age') ||
+    err.includes('verify your account to continue')
+  )
+}
+
+/** Quota/rate-limit parks get their own tab so they are not mixed with
+ * verification errors or provider bans. */
+export function isLimitConnection(c: ProviderConnection): boolean {
+  if (isBannedConnection(c) || isVerificationRequired(c)) return false
+  const quotaUntil = c.quotaExhaustedUntil ? new Date(c.quotaExhaustedUntil).getTime() : 0
+  if (quotaUntil > Date.now()) return true
+  const err = (c.lastError || '').toLowerCase()
+  const code = 'errorCode' in c && typeof c.errorCode === 'number' ? c.errorCode : undefined
+  return (
+    code === 429 ||
+    err.includes('429') ||
+    err.includes('quota') ||
+    err.includes('exhausted') ||
+    err.includes('rate limit') ||
+    err.includes('rate_limit') ||
+    err.includes('too many requests')
+  )
+}
+
 
 // providerAuthTypes returns the stored authType values a provider's card has to
 // count, given the types its section is about.

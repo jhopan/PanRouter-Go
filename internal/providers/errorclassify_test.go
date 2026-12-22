@@ -173,6 +173,17 @@ func TestClassifyError_AntigravityTOSBan(t *testing.T) {
 	if ban.CooldownMs != cooldownBannedAccount {
 		t.Errorf("ban cooldown = %dms, want %dms (24h)", ban.CooldownMs, cooldownBannedAccount)
 	}
+	for _, text := range []string{
+		"Your account has been suspended",
+		"Account suspended by Google",
+		"account has been disabled",
+		"account has been deactivated",
+	} {
+		cls := ClassifyErrorForProvider(http.StatusForbidden, text, 0, "antigravity")
+		if cls.CooldownMs != cooldownBannedAccount {
+			t.Errorf("%q cooldown = %dms, want %dms (24h)", text, cls.CooldownMs, cooldownBannedAccount)
+		}
+	}
 	// Bare tos_violation is not scoped to cloudcode-pa, so it does not earn
 	// the 24h ban cooldown; it falls through to the generic 403 rule.
 	bare := ClassifyErrorForProvider(http.StatusForbidden, "tos_violation", 0, "antigravity")

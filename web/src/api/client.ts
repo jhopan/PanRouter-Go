@@ -59,6 +59,7 @@ export interface ProviderConnection {
   apiKeyMasked?: string
   testStatus?: string | null
   lastError?: string | null
+  errorCode?: number | null
   rateLimitedUntil?: string | null
   quotaExhaustedUntil?: string | null
   lastErrorModel?: string | null

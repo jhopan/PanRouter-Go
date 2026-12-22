@@ -50,6 +50,7 @@
     getIconPath,
     isChatModel,
     isConnectionError,
+    isLimitConnection,
     type CustomModelData,
     type ModelItem,
     type SuggestedModel
@@ -194,30 +195,37 @@
   let isProviderActive = $derived(providerConnections.some((c) => c.isActive === 1))
 
   // Connection tab partition: every connection appears in exactly one tab.
-  let connTab = $state<'active' | 'error' | 'banned'>('active')
+  let connTab = $state<'active' | 'limit' | 'error' | 'banned'>('active')
   let bannedConnections = $derived(providerConnections.filter(isBannedConnection))
+  let limitConnections = $derived(
+    providerConnections.filter((c) => !isBannedConnection(c) && isLimitConnection(c))
+  )
   let errorConnections = $derived(
-    providerConnections.filter((c) => !isBannedConnection(c) && isConnectionError(c))
+    providerConnections.filter((c) => !isBannedConnection(c) && !isLimitConnection(c) && isConnectionError(c))
   )
   let activeConnections = $derived(
-    providerConnections.filter((c) => !isBannedConnection(c) && !isConnectionError(c))
+    providerConnections.filter((c) => !isBannedConnection(c) && !isLimitConnection(c) && !isConnectionError(c))
   )
   let tabConnections = $derived(
     connTab === 'banned'
       ? bannedConnections
-      : connTab === 'error'
-        ? errorConnections
-        : activeConnections
+      : connTab === 'limit'
+        ? limitConnections
+        : connTab === 'error'
+          ? errorConnections
+          : activeConnections
   )
   let tabCounts = $derived({
     active: activeConnections.length,
+    limit: limitConnections.length,
     error: errorConnections.length,
     banned: bannedConnections.length,
   })
   function tabMatches(c: ProviderConnection): boolean {
     if (connTab === 'banned') return isBannedConnection(c)
-    if (connTab === 'error') return !isBannedConnection(c) && isConnectionError(c)
-    return !isBannedConnection(c) && !isConnectionError(c)
+    if (connTab === 'limit') return !isBannedConnection(c) && isLimitConnection(c)
+    if (connTab === 'error') return !isBannedConnection(c) && !isLimitConnection(c) && isConnectionError(c)
+    return !isBannedConnection(c) && !isLimitConnection(c) && !isConnectionError(c)
   }
 
   // Risk notice is driven by the connection's auth type (OAuth / subscription
@@ -3854,8 +3862,8 @@
       </div>
     {/if}
 
-    <!-- Connection tabs: Active / Error / Banned. Every connection belongs to
-         exactly one tab; banned connections are excluded from Error. -->
+    <!-- Connection tabs: Active / Limit / Error / Banned. Every connection
+         belongs to exactly one tab; limit parks are excluded from Error. -->
     <div class="flex gap-1 border border-border rounded-lg bg-surface px-1 py-1 sm:px-2">
       <button
         type="button"
@@ -3868,6 +3876,19 @@
         disabled={tabCounts.active === 0}
       >
         Active <span class="ml-1">{tabCounts.active}</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => (connTab = 'limit')}
+        class="px-3 py-1.5 text-xs font-medium rounded-md transition-colors {connTab === 'limit'
+          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 shadow-[var(--shadow-warm)]'
+          : tabCounts.limit === 0
+            ? 'text-text-muted/40 pointer-events-none'
+            : 'text-text-main hover:text-text-main hover:bg-surface-2'}"
+        disabled={tabCounts.limit === 0}
+      >
+        <span class="material-symbols-outlined text-[14px] mr-1">hourglass_top</span>
+        Limit <span class="ml-1">{tabCounts.limit}</span>
       </button>
       <button
         type="button"
@@ -4109,6 +4130,19 @@
                             {cooldownInfo.label}
                           </span>
                         {/if}
+                      {/if}
+
+                      <!-- Verification gate badge: makes Antigravity accounts
+                           needing browser verification easy to identify without
+                           opening the error block. -->
+                      {#if typeof specificData?.verificationReason === 'string' && specificData.verificationReason}
+                        <span
+                          class="inline-flex items-center gap-1 rounded-full font-semibold px-2 py-0.5 text-[10px] bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/30"
+                          title={`Needs verification (${specificData.verificationReason})`}
+                        >
+                          <span class="material-symbols-outlined text-[12px]">gpp_maybe</span>
+                          Needs verification
+                        </span>
                       {/if}
 
                       <!-- Auth type badge -->

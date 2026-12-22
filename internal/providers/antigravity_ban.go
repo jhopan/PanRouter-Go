@@ -160,6 +160,8 @@ func LooksLikeAccountDeactivated(text string) bool {
 		"account_deactivated",
 		"account has been deactivated",
 		"account has been disabled",
+		"account has been suspended",
+		"account suspended",
 		"your account has been suspended",
 		"this service has been disabled in this account for violation",
 		"this service has been disabled in this account",

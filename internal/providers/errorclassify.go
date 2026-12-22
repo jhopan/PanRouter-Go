@@ -284,6 +284,14 @@ var ErrorRules = []ErrorRule{
 	// Google permanently disables Antigravity OAuth accounts for ToS
 	// violations; nothing clears until the operator wins an appeal.
 	{Provider: "antigravity", Text: "disabled in this account for violation", CooldownMs: cooldownBannedAccount},
+	// A suspended/deactivated Google account is a ban too; keep the same
+	// account-level cooldown so the dashboard's Banned tab catches it and the
+	// router does not re-dial it on the generic 403 schedule.
+	{Provider: "antigravity", Text: "account suspended", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "account has been suspended", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "account has been disabled", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "account has been deactivated", CooldownMs: cooldownBannedAccount},
+	{Provider: "antigravity", Text: "account_deactivated", CooldownMs: cooldownBannedAccount},
 	// Google Cloud Code verification gates (`VALIDATION_REQUIRED`,
 	// `RESTRICTED_AGE`): not a transient 2-minute 403, and retrying every two
 	// minutes keeps tripping the checkpoint (PanRouter errorConfig.js:147-148,
