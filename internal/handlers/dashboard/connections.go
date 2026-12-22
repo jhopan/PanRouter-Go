@@ -10,6 +10,7 @@ import (
 	"panrouter/proxy/internal/connlimit"
 	"panrouter/proxy/internal/handlers/chat"
 	"panrouter/proxy/internal/handlerutil"
+	"panrouter/proxy/internal/log"
 	"panrouter/proxy/internal/models"
 	"panrouter/proxy/internal/providers"
 	"panrouter/proxy/internal/updater"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -28,6 +30,9 @@ import (
 // endpoint is reachable with a low-privilege client API key — full rows must
 // never leave the server (same sanitizer as the paged providers endpoint).
 func (h *DashboardHandler) HandleGetConnections(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.Repo.ClearExpiredConnectionErrors(r.Context(), time.Now().UTC()); err != nil {
+		log.Warn("connections", "clear expired connection errors failed", "error", err)
+	}
 	conns, err := h.Repo.GetProviderConnections("", false)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -67,6 +72,9 @@ func (h *DashboardHandler) HandleGetProvidersClient(w http.ResponseWriter, r *ht
 		pageSize = maxProvidersPageSize
 	}
 
+	if _, err := h.Repo.ClearExpiredConnectionErrors(r.Context(), time.Now().UTC()); err != nil {
+		log.Warn("connections", "clear expired connection errors failed", "error", err)
+	}
 	conns, err := h.Repo.GetProviderConnections("", false)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
