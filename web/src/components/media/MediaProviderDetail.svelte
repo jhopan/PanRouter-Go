@@ -268,6 +268,10 @@
   let selectedVoice = $state('alloy')
   let ttsResponseFormat = $state('json')
   let sttResponseFormat = $state('json')
+  let imageResponseFormat = $state('')
+  let imageOutputFormat = $state('png')
+  let imageDelivery = $state<'json' | 'binary'>('json')
+  let exampleImageUrl = $state('')
   let copiedModelId = $state<string | null>(null)
   let testingModelId = $state<string | null>(null)
   let modelTestResults = $state<Record<string, { ok: boolean; error?: string; note?: string; latency?: number }>>({})
@@ -286,6 +290,30 @@
     }
     return `${p}/${rawModelId}`
   }
+
+  function imageMimeFor(format: string): string {
+    if (format === 'jpeg' || format === 'jpg') return 'image/jpeg'
+    if (format === 'webp') return 'image/webp'
+    return 'image/png'
+  }
+
+  function imageExtensionFor(format: string): string {
+    return format === 'jpeg' ? 'jpg' : format
+  }
+
+  function imageMimeFromBase64(b64: string): string {
+    if (b64.startsWith('/9j/')) return 'image/jpeg'
+    if (b64.startsWith('UklGR')) return 'image/webp'
+    if (b64.startsWith('iVBOR')) return 'image/png'
+    return imageMimeFor(imageOutputFormat)
+  }
+
+  $effect(() => {
+    const url = exampleImageUrl
+    return () => {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+    }
+  })
 
   function handleCopyModel(id: string) {
     const full = resolveQualifiedModel(id)
@@ -454,7 +482,20 @@
       return `curl -X POST ${origin}/v1/videos/generations \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}","prompt":"${exampleInput || 'A serene lake at sunset'}"}'`
     }
     if (kind === 'image') {
-      return `curl -X POST ${origin}/v1/images/generations \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}","prompt":"${exampleInput || 'A cute cat wearing a hat'}","n":1,"size":"auto","quality":"auto","background":"auto","image_detail":"high","output_format":"png"}'`
+      const imageBody: Record<string, unknown> = {
+        model: qualifiedModel,
+        prompt: exampleInput || 'A cute cat wearing a hat',
+        n: 1,
+        size: 'auto',
+        quality: 'auto',
+        background: 'auto',
+        image_detail: 'high',
+        output_format: imageOutputFormat,
+      }
+      if (imageResponseFormat) imageBody.response_format = imageResponseFormat
+      const imageUrl = `${origin}/v1/images/generations${imageDelivery === 'binary' ? '?response_format=binary' : ''}`
+      const binaryFlag = imageDelivery === 'binary' ? ` \\\n  --output image.${imageExtensionFor(imageOutputFormat)}` : ''
+      return `curl -X POST ${imageUrl} \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '${JSON.stringify(imageBody)}'${binaryFlag}`
     }
     if (kind === 'embedding') {
       return `curl -X POST ${origin}/v1/embeddings \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}","input":"${exampleInput || 'The quick brown fox jumps over the lazy dog'}"}'`
@@ -496,7 +537,12 @@
 
   let defaultResponse = $derived.by(() => {
     if (kind === 'video') return `{\n  "data": [\n    { "url": "https://..." }\n  ]\n}`
-    if (kind === 'image') return `{\n  "data": [\n    { "url": "https://...", "b64_json": "..." }\n  ]\n}`
+    if (kind === 'image') {
+      if (imageDelivery === 'binary') return `// Raw image binary (${imageMimeFor(imageOutputFormat)})`
+      if (imageResponseFormat === 'url') return `{\n  "data": [\n    { "url": "https://..." }\n  ]\n}`
+      if (imageResponseFormat === 'b64_json') return `{\n  "data": [\n    { "b64_json": "..." }\n  ]\n}`
+      return `{\n  "data": [\n    { "url": "https://...", "b64_json": "..." }\n  ]\n}`
+    }
     if (kind === 'tts') return `// Audio generated (binary MP3)\n// Or response_format=json:\n{\n  "format": "mp3",\n  "audio": "//NExAANa..."\n}`
     if (kind === 'stt') return `{\n  "text": "Hello world..."\n}`
     if (kind === 'embedding') return `{\n  "object": "list",\n  "data": [{\n    "object": "embedding",\n    "index": 0,\n    "embedding": [0.002301, -0.019212, 0.004815, ...]\n  }],\n  "model": "${selectedModelId || 'default'}",\n  "usage": { "prompt_tokens": 9, "total_tokens": 9 }\n}`
@@ -514,6 +560,7 @@
   async function handleTestExample() {
     isTestingExample = true
     exampleResponse = null
+    exampleImageUrl = ''
     const start = performance.now()
     try {
       const defaultModel = selectedModelId || mediaModels[0]?.id || ''
@@ -526,7 +573,7 @@
         headers['x-provider-connection-id'] = selectedConnId
       }
 
-      let res: Response
+      let res: Response | undefined
       if (kind === 'video') {
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/videos/generations', {
@@ -536,10 +583,21 @@
         })
       } else if (kind === 'image') {
         headers['Content-Type'] = 'application/json'
-        res = await fetch('/v1/images/generations', {
+        const imageBody: Record<string, unknown> = {
+          model: qualifiedModel,
+          prompt: exampleInput,
+          n: 1,
+          size: 'auto',
+          quality: 'auto',
+          background: 'auto',
+          image_detail: 'high',
+          output_format: imageOutputFormat,
+        }
+        if (imageResponseFormat) imageBody.response_format = imageResponseFormat
+        res = await fetch(`/v1/images/generations${imageDelivery === 'binary' ? '?response_format=binary' : ''}`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ model: qualifiedModel, prompt: exampleInput, n: 1, size: 'auto', quality: 'auto', background: 'auto', image_detail: 'high', output_format: 'png' })
+          body: JSON.stringify(imageBody)
         })
       } else if (kind === 'tts') {
         headers['Content-Type'] = 'application/json'
@@ -610,11 +668,24 @@
         })
       }
 
+      if (!res) throw new Error(`Unsupported example kind: ${kind}`)
       exampleLatency = Math.round(performance.now() - start)
       const cType = res.headers.get('content-type') || ''
-      if (cType.includes('application/json')) {
+      if (cType.startsWith('image/')) {
+        const blob = await res.blob()
+        exampleImageUrl = URL.createObjectURL(blob)
+        exampleResponse = `// Received image binary: ${blob.type || imageMimeFor(imageOutputFormat)} (${blob.size} bytes)`
+      } else if (cType.includes('application/json')) {
         const json = await res.json()
         exampleResponse = JSON.stringify(json, null, 2)
+        if (kind === 'image' && json?.data?.[0]) {
+          const first = json.data[0]
+          if (typeof first.b64_json === 'string' && first.b64_json) {
+            exampleImageUrl = `data:${imageMimeFromBase64(first.b64_json)};base64,${first.b64_json}`
+          } else if (typeof first.url === 'string' && first.url) {
+            exampleImageUrl = first.url
+          }
+        }
       } else if (cType.includes('audio/') || cType.includes('octet-stream')) {
         const blob = await res.blob()
         exampleResponse = `// Received audio binary: ${blob.type || 'audio/mp3'} (${blob.size} bytes)`
@@ -1235,6 +1306,47 @@
         </div>
       {/if}
 
+      {#if kind === 'image'}
+        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Format</span>
+          <div class="w-full min-w-0 flex-1">
+            <select
+              bind:value={imageResponseFormat}
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+            >
+              <option value="">(default)</option>
+              <option value="url">url</option>
+              <option value="b64_json">b64_json</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Codec</span>
+          <div class="w-full min-w-0 flex-1">
+            <select
+              bind:value={imageOutputFormat}
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+            >
+              <option value="png">png</option>
+              <option value="jpeg">jpeg</option>
+              <option value="webp">webp</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+          <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Output</span>
+          <div class="w-full min-w-0 flex-1">
+            <select
+              bind:value={imageDelivery}
+              class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+            >
+              <option value="json">JSON (Base64)</option>
+              <option value="binary">Binary File</option>
+            </select>
+          </div>
+        </div>
+      {/if}
+
       <!-- REQUEST Section -->
       <div class="mt-2">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-1.5">
@@ -1270,6 +1382,27 @@
           </span>
         </div>
         <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all opacity-70">{exampleResponse || defaultResponse}</pre>
+        {#if kind === 'image' && exampleImageUrl}
+          <div class="mt-2">
+            <div class="flex items-center justify-end mb-1.5">
+              <a
+                href={exampleImageUrl}
+                download={`image.${imageExtensionFor(imageOutputFormat)}`}
+                class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
+              >
+                <span class="material-symbols-outlined text-[14px]">download</span>
+                Download
+              </a>
+            </div>
+            <img
+              src={exampleImageUrl}
+              alt="Generated"
+              class="max-w-full rounded-lg border border-border"
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+        {/if}
       </div>
     </div>
     </div>

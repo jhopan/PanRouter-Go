@@ -367,6 +367,12 @@ func (h *MediaHandler) HandleImages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("response_format")), "binary") {
+		buffered := newBufferedImageResponse()
+		h.forwardMediaRequest(buffered, r, body, "dall-e-3", "/v1/images/generations")
+		h.writeBinaryImageResponse(w, r, body, buffered)
+		return
+	}
 	h.forwardMediaRequest(w, r, body, "dall-e-3", "/v1/images/generations")
 }
 
