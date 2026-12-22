@@ -1,5 +1,40 @@
 # Changelog
 
+## [v1.0.31] - 2026-12-22
+
+### fix(qoder): sync CLI 1.1.86 identity headers and queue correlation
+
+- Updated `Cosy-Version` and `business.version` from `1.1.78` to `1.1.86`, added `Cosy-MachineCode`, and sent `X-RequestSet-ID` / `X-Session-ID` correlation headers on chat requests.
+- `qoderFetchQueueStatus` now preserves exact casing and correlation headers through `proxy.SendCaseSensitive`.
+- Verified live against `api2.qoder.sh`: `model/list` returns `200 OK`; inference remains `10605` queue throttling server-side.
+
+### fix(dashboard): clear expired quota and rate-limit errors on list
+
+- Added `Repo.ClearExpiredConnectionErrors` to clear lapsed `quotaExhaustedUntil`, `rateLimitedUntil`, `lastError`, `errorCode`, `lastErrorAt`, and restore `status`/`testStatus` to `active` when no other block remains.
+- Dashboard connection listings (`GET /api/connections`, `GET /api/providers/client`) now run this cleanup before returning rows.
+
+### feat(dashboard): separate Limit tab and broaden banned detection
+
+- Added a **Limit** connection tab (Active / Limit / Error / Banned) so quota-exhausted and rate-limited accounts no longer mix with Error rows; verification gates remain in Error.
+- Added a **Needs verification** badge on rows carrying `providerSpecificData.verificationReason`.
+- Broadened banned detection to `account suspended`, `account has been suspended`, `account has been disabled`, `account has been deactivated`, and `account_deactivated` in the dashboard and Antigravity classifier.
+
+### feat(media): add binary image output and format controls
+
+- Added Text to Image controls for response format (`url` / `b64_json`), codec (`png` / `jpeg` / `webp`), and output delivery (`JSON (Base64)` / `Binary File`).
+- `POST /v1/images/generations?response_format=binary` now returns raw image bytes with the requested MIME type and filename.
+- Image JSON responses now render a preview and download link in the dashboard.
+
+### feat(tts): use Edge Read Aloud WebSocket protocol
+
+- Replaced the Bing Translator `/tfettts` synthesis path (about 200-character limit) with Microsoft Edge's Read Aloud WebSocket protocol.
+- Added Edge DRM v2 `Sec-MS-GEC` token generation, Edge voice-name normalization, SSML framing, binary audio parsing, and 4096-byte UTF-8/XML-safe chunking with concatenated MP3 output.
+
+### fix(antigravity): clear stale verification parks automatically
+
+- `GET /api/usage/{id}` now clears the verification park when the live Antigravity reading is healthy or no-opinion, removing the stale 24h `rateLimitedUntil`, verification metadata, and error state.
+- Successful requests and expired-park cleanup now remove `providerSpecificData.verificationReason` / `verificationUrl` and restore `testStatus=active`.
+
 ## [v1.0.30] - 2026-12-19
 
 ### feat(proxypools): add per-pool x-relay-auth secret and transport support
