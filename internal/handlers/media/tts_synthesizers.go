@@ -16,13 +16,6 @@ import (
 )
 
 var (
-	bingTokenMu   sync.Mutex
-	bingKey       string
-	bingToken     string
-	bingCookie    string
-	bingTokenTime time.Time
-	bingReHelper  = regexp.MustCompile(`params_AbusePreventionHelper\s*=\s*\[([^,]+),([^,]+),`)
-
 	googleTTSMu       sync.Mutex
 	googleFSid        string
 	googleBl          string
@@ -56,118 +49,11 @@ func doDirectOrClient(ctx context.Context, client *http.Client, req *http.Reques
 	return resp, nil
 }
 
-func getBingToken(ctx context.Context, client *http.Client) (string, string, string, error) {
-	bingTokenMu.Lock()
-	defer bingTokenMu.Unlock()
-
-	if bingKey != "" && bingToken != "" && time.Since(bingTokenTime) < 5*time.Minute {
-		return bingKey, bingToken, bingCookie, nil
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.bing.com/translator", nil)
-	if err != nil {
-		return "", "", "", err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-
-	resp, err := doDirectOrClient(ctx, client, req)
-	if err != nil {
-		return "", "", "", fmt.Errorf("fetch bing translator: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", "", "", fmt.Errorf("read bing response: %w", err)
-	}
-
-	m := bingReHelper.FindSubmatch(body)
-	if len(m) < 3 {
-		return "", "", "", fmt.Errorf("failed to parse Bing token from translator page")
-	}
-
-	bingKey = string(m[1])
-	bingToken = strings.Trim(string(m[2]), `"`)
-	var cookies []string
-	for _, c := range resp.Header.Values("Set-Cookie") {
-		if idx := strings.IndexByte(c, ';'); idx != -1 {
-			cookies = append(cookies, c[:idx])
-		} else {
-			cookies = append(cookies, c)
-		}
-	}
-	bingCookie = strings.Join(cookies, "; ")
-	bingTokenTime = time.Now()
-
-	return bingKey, bingToken, bingCookie, nil
-}
-
-// SynthesizeEdgeTTS synthesizes text to speech using Microsoft Edge / Bing translator.
+// SynthesizeEdgeTTS synthesizes text to speech through Microsoft Edge's
+// Read Aloud WebSocket service, matching the npm edge-tts behavior instead of
+// the Bing Translator endpoint's short text limit.
 func SynthesizeEdgeTTS(ctx context.Context, client *http.Client, text, voice string) ([]byte, error) {
-	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("empty text for TTS")
-	}
-	if voice == "" || voice == "default" || voice == "alloy" {
-		voice = "en-US-AriaNeural"
-	}
-	parts := strings.Split(voice, "-")
-	lang := "en-US"
-	if len(parts) >= 2 {
-		lang = parts[0] + "-" + parts[1]
-	}
-	gender := "Female"
-	if strings.Contains(strings.ToLower(voice), "male") && !strings.Contains(strings.ToLower(voice), "female") {
-		gender = "Male"
-	}
-
-	key, token, cookie, err := getBingToken(ctx, client)
-	if err != nil {
-		return nil, err
-	}
-
-	ssml := fmt.Sprintf("<speak version='1.0' xml:lang='%s'><voice xml:lang='%s' xml:gender='%s' name='%s'><prosody rate='0.00%%'>%s</prosody></voice></speak>",
-		lang, lang, gender, voice, text)
-
-	form := url.Values{}
-	form.Set("ssml", ssml)
-	form.Set("token", token)
-	form.Set("key", key)
-
-	reqURL := "https://www.bing.com/tfettts?isVertical=1&&IG=1&IID=translator.5023&SFX=1"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "*/*")
-	req.Header.Set("Origin", "https://www.bing.com")
-	req.Header.Set("Referer", "https://www.bing.com/translator")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
-	}
-
-	resp, err := doDirectOrClient(ctx, client, req)
-	if err != nil {
-		return nil, fmt.Errorf("bing speech request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		errText, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("bing speech returned %d: %s", resp.StatusCode, string(errText))
-	}
-
-	audio, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read speech response: %w", err)
-	}
-	// Upstream parity (edgeTts.js): payloads under 1KiB are error pages, not audio.
-	if len(audio) < 1024 {
-		return nil, fmt.Errorf("bing TTS returned empty audio")
-	}
-	return audio, nil
+	return synthesizeEdgeTTSWebSocket(ctx, client, text, voice)
 }
 
 func getGoogleTTSToken(ctx context.Context, client *http.Client) (string, string, error) {

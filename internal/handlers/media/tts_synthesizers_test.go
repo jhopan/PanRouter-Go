@@ -1,68 +1,119 @@
 package media
 
 import (
+	"encoding/base64"
 	json "encoding/json/v2"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"panrouter/proxy/internal/db"
 	"panrouter/proxy/internal/handlers/chat"
 )
 
 func TestTTS_EdgeTTS_Success(t *testing.T) {
-	// Mock Bing translator and speech endpoint
+	oldURL := edgeTTSWSSURL
+	defer func() { edgeTTSWSSURL = oldURL }()
+
+	audioPayload := []byte("fake-mp3-audio")
+	longText := strings.Repeat("Hello test ", 30)
+	var gotSSML string
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "translator") {
-			w.Header().Set("Set-Cookie", "MUID=12345; path=/")
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`<html><script>params_AbusePreventionHelper = [123456789,"mock-token-abc",3600000];</script></html>`))
+		if got := r.URL.Query().Get("Sec-MS-GEC"); !strings.Contains(got, "-") {
+			t.Errorf("expected v2 Sec-MS-GEC token, got %q", got)
+		}
+		if got := r.URL.Query().Get("Sec-MS-GEC-Version"); got != edgeSecMSGECVersion {
+			t.Errorf("Sec-MS-GEC-Version = %q, want %q", got, edgeSecMSGECVersion)
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
 			return
 		}
-		if strings.Contains(r.URL.Path, "tfettts") {
-			body, _ := ioReadAll(r.Body)
-			if !strings.Contains(string(body), "mock-token-abc") {
-				t.Errorf("expected mock token in body, got %s", string(body))
-			}
-			w.Header().Set("Content-Type", "audio/mpeg")
-			w.WriteHeader(http.StatusOK)
-			// Return mock MP3 bytes > 100 bytes
-			w.Write(make([]byte, 200))
+		defer conn.Close()
+		_, config, err := conn.ReadMessage()
+		if err != nil {
+			t.Errorf("read speech.config: %v", err)
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		if !strings.Contains(string(config), "Path:speech.config") {
+			t.Errorf("missing speech.config path: %s", config)
+		}
+		_, ssml, err := conn.ReadMessage()
+		if err != nil {
+			t.Errorf("read ssml: %v", err)
+			return
+		}
+		gotSSML = string(ssml)
+		header := []byte("Path:audio\r\nContent-Type:audio/mpeg\r\n")
+		frame := make([]byte, 2+len(header)+len(audioPayload))
+		frame[0] = byte(len(header) >> 8)
+		frame[1] = byte(len(header))
+		copy(frame[2:], header)
+		copy(frame[2+len(header):], audioPayload)
+		_ = conn.WriteMessage(websocket.BinaryMessage, frame)
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("Path:turn.end\r\n\r\n"))
 	}))
 	defer mockServer.Close()
+	edgeTTSWSSURL = "ws://" + strings.TrimPrefix(mockServer.URL, "http://") + "/edge/v1"
 
 	database, cleanup := setupMultimodalTestDB(t)
 	defer cleanup()
+	handler := newTestMediaHandler(db.NewRepo(database))
 
-	repo := db.NewRepo(database)
-	handler := newTestMediaHandler(repo)
-
-	// Test Edge TTS with json format
-	reqBody := `{"model":"edge-tts/en-US-AriaNeural/alloy","input":"Hello test","response_format":"json"}`
+	reqBody := `{"model":"edge-tts/en-US-AriaNeural/alloy","input":` + string(mustJSONMarshal(t, longText)) + `,"response_format":"json"}`
 	req := httptest.NewRequest("POST", "/v1/audio/speech?response_format=json", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
-	// Temporarily override bingToken in cache
-	bingTokenMu.Lock()
-	bingKey = "123456789"
-	bingToken = "mock-token-abc"
-	bingCookie = "MUID=12345"
-	bingTokenTime = timeNow()
-	bingTokenMu.Unlock()
-
 	handler.HandleAudioSpeech(rec, req)
 
-	// Since live network to tfettts isn't mocked via URL replacement without an env var,
-	// let's verify routing and error handling or fallback
-	if rec.Code != http.StatusOK && rec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 200 or 502, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Format string `json:"format"`
+		Audio  string `json:"audio"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.Format != "mp3" {
+		t.Errorf("format = %q, want mp3", out.Format)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(out.Audio)
+	if err != nil {
+		t.Fatalf("decode audio: %v", err)
+	}
+	if string(decoded) != string(audioPayload) {
+		t.Errorf("audio = %q, want %q", decoded, audioPayload)
+	}
+	if !strings.Contains(gotSSML, "Microsoft Server Speech Text to Speech Voice (en-US, AriaNeural)") {
+		t.Errorf("SSML missing full Edge voice name: %s", gotSSML)
+	}
+	if !strings.Contains(gotSSML, strings.TrimSpace(longText)) {
+		t.Errorf("SSML truncated long text: got %d bytes, want %d", len(gotSSML), len(longText))
+	}
+}
+
+func TestEdgeSplitText_SplitsLongTextAtBoundary(t *testing.T) {
+	text := strings.Repeat("kata ", 2000)
+	chunks := edgeSplitText(text)
+	if len(chunks) < 2 {
+		t.Fatalf("expected multiple chunks for %d bytes, got %d", len(text), len(chunks))
+	}
+	for i, chunk := range chunks {
+		if len(chunk) > 4096 {
+			t.Errorf("chunk %d is %d bytes, want <= 4096", i, len(chunk))
+		}
+		if strings.TrimSpace(chunk) == "" {
+			t.Errorf("chunk %d is empty", i)
+		}
 	}
 }
 
@@ -168,7 +219,7 @@ func TestLiveTTS_Edge(t *testing.T) {
 		t.Skip("skipping live test in short mode")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	audio, err := SynthesizeEdgeTTS(t.Context(), client, "Hello world", "en-US-AriaNeural")
+	audio, err := SynthesizeEdgeTTS(t.Context(), client, strings.Repeat("Hello world ", 20), "en-US-AriaNeural")
 	if err != nil {
 		t.Logf("Edge TTS err: %v", err)
 		return
@@ -178,10 +229,11 @@ func TestLiveTTS_Edge(t *testing.T) {
 	}
 }
 
-func ioReadAll(r io.Reader) ([]byte, error) {
-	return io.ReadAll(r)
-}
-
-func timeNow() time.Time {
-	return time.Now()
+func mustJSONMarshal(t *testing.T, value any) []byte {
+	t.Helper()
+	out, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return out
 }
