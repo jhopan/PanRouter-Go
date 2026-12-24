@@ -1531,6 +1531,21 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "agnes-3.0-pro",
       "name": "Agnes 3.0 Pro"
+    },
+    {
+      "id": "agnes-video-2.5-flash",
+      "name": "Agnes Video 2.5 Flash",
+      "kind": "video"
+    },
+    {
+      "id": "agnes-video-2.5",
+      "name": "Agnes Video 2.5",
+      "kind": "video"
+    },
+    {
+      "id": "agnes-video-3.0-preview",
+      "name": "Agnes Video 3.0 Preview",
+      "kind": "video"
     }
   ],
   "atria": [

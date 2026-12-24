@@ -43,7 +43,7 @@ func TestAggregatorProviders(t *testing.T) {
 			// /v1/models answers 401 without a token; bai still ships none.
 			id: "agnes", baseURL: "https://apihub.agnes-ai.com/v1/chat/completions",
 			aliases:    []string{"agnes-ai"},
-			models:     []string{"agnes-2.5-flash", "agnes-2.5-pro", "agnes-2.5-pro-beta", "agnes-3.0-flash", "agnes-3.0-pro"},
+			models:     []string{"agnes-2.5-flash", "agnes-2.5-pro", "agnes-2.5-pro-beta", "agnes-3.0-flash", "agnes-3.0-pro", "agnes-video-2.5-flash", "agnes-video-2.5", "agnes-video-3.0-preview"},
 			modelsList: "https://apihub.agnes-ai.com/v1/models",
 		},
 		{

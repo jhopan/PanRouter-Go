@@ -1071,6 +1071,18 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				}
 			}
 
+			// Agnes Video uses an async /v1/videos task API, not the generic
+			// /v1/videos/generations forward.
+			if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (subInfo.Provider == "agnes" || subInfo.Provider == "agnes-ai") {
+				if err := h.handleAgnesVideo(w, r, body, subInfo); err == nil {
+					return
+				} else {
+					lastErr = err.Error()
+					lastStatus = agnesVideoErrorStatus(err, http.StatusBadGateway)
+					continue
+				}
+			}
+
 			if (endpoint == "/v1/audio/transcriptions" || endpoint == "/audio/transcriptions") && (subInfo.Provider == "antigravity" || subInfo.Provider == "ag") {
 				if err := h.handleAntigravitySTT(w, r, body, subInfo); err == nil {
 					return
@@ -1315,6 +1327,12 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (modelInfo.Provider == "grok-web" || modelInfo.Provider == "gw") {
 		if err := h.handleGrokWebVideo(w, r, body, modelInfo); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (modelInfo.Provider == "agnes" || modelInfo.Provider == "agnes-ai") {
+		if err := h.handleAgnesVideo(w, r, body, modelInfo); err != nil {
+			writeAgnesVideoError(w, err)
 		}
 		return
 	}

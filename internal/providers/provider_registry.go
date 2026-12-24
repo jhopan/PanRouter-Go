@@ -74,7 +74,7 @@ var ProviderRegistry = map[string]ProviderMeta{
 		Color:             "#F97316",
 		Icon:              "auto_awesome",
 		PassthroughModels: true,
-		ServiceKinds:      []string{"llm"},
+		ServiceKinds:      []string{"llm", "video"},
 		Website:           "https://agnes-ai.com/",
 		Notice: &Notice{
 			Text:      "Agnes AI free tier: multimodal (text/image/video), OpenAI-compatible, no credit card. Free plan: 20 RPM text (30 RPM with token plan). Key from platform.agnes-ai.com.",
