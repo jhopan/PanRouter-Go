@@ -469,7 +469,7 @@
       configType: 'guide',
       instructions: [
         `Add a panrouter-go provider to ~/.omp/agent/models.yml (profiles live in ~/.omp/profiles/<name>/agent/):`,
-        `providers:\n  panrouter:\n    baseUrl: ${localOrigin}/v1\n    api: openai-completions\n    authHeader: true\n    apiKey: PANROUTER_API_KEY\n    models:\n      - id: kr/claude-sonnet-4.5\n        name: panrouter kr/claude-sonnet-4.5\n        reasoning: true\n        contextWindow: 200000\n        maxTokens: 64000`,
+        `providers:\n  panrouter:\n    baseUrl: ${localOrigin}/v1\n    api: openai-completions\n    authHeader: true\n    apiKey: PANROUTER_API_KEY\n    disableStrictTools: true\n    discovery:\n      type: proxy\n    models:\n      - id: kr/claude-sonnet-4.5\n        name: panrouter kr/claude-sonnet-4.5\n        reasoning: true\n        contextWindow: 200000\n        maxTokens: 64000`,
         noApiKey
           ? `No API key exists yet — open API Keys, create one, then reopen this card; PANROUTER_API_KEY has to be set to that key before 'omp' can authenticate.`
           : `export PANROUTER_API_KEY="${snippetApiKey}" before starting 'omp' — the key is read from the environment first, and an unset variable is sent as its literal name.`,
