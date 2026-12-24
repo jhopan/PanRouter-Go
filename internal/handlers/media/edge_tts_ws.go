@@ -234,7 +234,51 @@ func edgeDial(ctx context.Context, client *http.Client, now time.Time) (*websock
 			dialer.TLSClientConfig = tr.TLSClientConfig
 		}
 	}
+	// Direct connections try IPv4 first: Edge's IPv6 path intermittently
+	// resets before the first audio frame, while IPv4 stays stable. Proxy
+	// connections keep their configured dialer.
+	if dialer.Proxy == nil && dialer.NetDialContext == nil {
+		dialer.NetDialContext = edgeDialContext
+	}
 	return dialer.DialContext(ctx, u.String(), headers)
+}
+
+func edgeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, network, addr)
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, network, addr)
+	}
+	var lastErr error
+	for _, ip := range edgePreferIPv4(ips) {
+		conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no addresses resolved for %s", host)
+	}
+	return nil, lastErr
+}
+
+func edgePreferIPv4(ips []net.IPAddr) []net.IPAddr {
+	out := make([]net.IPAddr, 0, len(ips))
+	for _, ip := range ips {
+		if ip.IP.To4() != nil {
+			out = append(out, ip)
+		}
+	}
+	for _, ip := range ips {
+		if ip.IP.To4() == nil {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 func edgeConverse(ctx context.Context, conn *websocket.Conn, chunk, voice string) ([]byte, error) {

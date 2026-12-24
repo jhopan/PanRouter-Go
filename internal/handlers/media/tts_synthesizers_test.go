@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -160,6 +161,24 @@ func TestTTS_EdgeTTS_RetriesTransientReset(t *testing.T) {
 	mu.Unlock()
 	if got != 2 {
 		t.Errorf("attempts = %d, want 2 (one reset, one success)", got)
+	}
+}
+
+func TestEdgePreferIPv4(t *testing.T) {
+	got := edgePreferIPv4([]net.IPAddr{
+		{IP: net.ParseIP("2620:1ec:33::10")},
+		{IP: net.ParseIP("20.42.65.10")},
+		{IP: net.ParseIP("2603:1030::1")},
+		{IP: net.ParseIP("13.107.42.14")},
+	})
+	want := []string{"20.42.65.10", "13.107.42.14", "2620:1ec:33::10", "2603:1030::1"}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].IP.String() != want[i] {
+			t.Errorf("order[%d] = %s, want %s", i, got[i].IP, want[i])
+		}
 	}
 }
 
