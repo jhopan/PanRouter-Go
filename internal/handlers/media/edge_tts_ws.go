@@ -6,11 +6,15 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -25,6 +29,10 @@ var edgeTTSWSSURL = "wss://speech.platform.bing.com/consumer/speech/synthesize/r
 var edgeVoicePattern = regexp.MustCompile(`^([a-z]{2,}(-[A-Z][a-z]{3})?)-([A-Z]{2,})-(.+Neural)$`)
 
 const edgeSpeechConfig = `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`
+
+const edgeTTSCallAttempts = 3
+
+var edgeTTSRetryDelay = 500 * time.Millisecond
 
 func synthesizeEdgeTTSWebSocket(ctx context.Context, client *http.Client, text, voice string) ([]byte, error) {
 	if strings.TrimSpace(text) == "" {
@@ -69,19 +77,32 @@ func edgeVoiceName(voice string) string {
 func synthesizeEdgeChunk(ctx context.Context, client *http.Client, chunk, voice string) ([]byte, error) {
 	var skew time.Duration
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < edgeTTSCallAttempts; attempt++ {
+		if attempt > 0 {
+			if err := sleepEdgeTTSRetry(ctx, edgeTTSRetryDelay<<(attempt-1)); err != nil {
+				return nil, err
+			}
+		}
 		conn, resp, err := edgeDial(ctx, client, time.Now().Add(skew))
 		if err != nil {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
 			}
-			if attempt == 0 && resp != nil && resp.StatusCode == http.StatusForbidden {
+			if status == http.StatusForbidden && attempt == 0 {
 				if serverDate, parseErr := http.ParseTime(resp.Header.Get("Date")); parseErr == nil {
 					skew = serverDate.Sub(time.Now())
 					continue
 				}
 			}
-			return nil, fmt.Errorf("edge tts websocket handshake failed: %w", err)
+			lastErr = fmt.Errorf("edge tts websocket handshake failed: %w", err)
+			if !edgeTTSRetryableHandshake(status, err) {
+				return nil, lastErr
+			}
+			continue
 		}
 		audio, err := edgeConverse(ctx, conn, chunk, voice)
 		_ = conn.Close()
@@ -89,15 +110,81 @@ func synthesizeEdgeChunk(ctx context.Context, client *http.Client, chunk, voice 
 			return audio, nil
 		}
 		lastErr = err
-		if len(audio) > 0 || attempt > 0 {
+		// Once audio has arrived, replaying the whole turn would duplicate the
+		// beginning of the sentence; return the partial bytes and let the caller
+		// surface the failure instead.
+		if len(audio) > 0 || !edgeTTSRetryableError(err) {
 			return audio, err
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("edge tts handshake failed")
+}
+
+func edgeTTSRetryableHandshake(status int, err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if status != 0 {
+		return status == http.StatusTooManyRequests || status >= 500
+	}
+	return edgeTTSRetryableError(err)
+}
+
+func edgeTTSRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+		return true
+	}
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) {
+		switch closeErr.Code {
+		case websocket.CloseAbnormalClosure, websocket.CloseGoingAway,
+			websocket.CloseInternalServerErr, websocket.CloseServiceRestart,
+			websocket.CloseTryAgainLater:
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection was aborted") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "closed before audio") ||
+		strings.Contains(msg, "closed before turn.end") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "wsasend") ||
+		strings.Contains(msg, "wsarecv") ||
+		strings.Contains(msg, "i/o timeout")
+}
+
+func sleepEdgeTTSRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func edgeDial(ctx context.Context, client *http.Client, now time.Time) (*websocket.Conn, *http.Response, error) {

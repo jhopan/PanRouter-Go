@@ -1,11 +1,13 @@
 package media
 
 import (
+	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,6 +100,66 @@ func TestTTS_EdgeTTS_Success(t *testing.T) {
 	}
 	if !strings.Contains(gotSSML, strings.TrimSpace(longText)) {
 		t.Errorf("SSML truncated long text: got %d bytes, want %d", len(gotSSML), len(longText))
+	}
+}
+
+func TestTTS_EdgeTTS_RetriesTransientReset(t *testing.T) {
+	oldURL := edgeTTSWSSURL
+	oldDelay := edgeTTSRetryDelay
+	defer func() {
+		edgeTTSWSSURL = oldURL
+		edgeTTSRetryDelay = oldDelay
+	}()
+	edgeTTSRetryDelay = time.Millisecond
+
+	audioPayload := []byte("retry-audio")
+	var mu sync.Mutex
+	attempts := 0
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		attempts++
+		n := attempts
+		mu.Unlock()
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		if n == 1 {
+			_ = conn.UnderlyingConn().Close()
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		header := []byte("Path:audio\r\nContent-Type:audio/mpeg\r\n")
+		frame := make([]byte, 2+len(header)+len(audioPayload))
+		frame[0] = byte(len(header) >> 8)
+		frame[1] = byte(len(header))
+		copy(frame[2:], header)
+		copy(frame[2+len(header):], audioPayload)
+		_ = conn.WriteMessage(websocket.BinaryMessage, frame)
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("Path:turn.end\r\n\r\n"))
+	}))
+	defer mockServer.Close()
+	edgeTTSWSSURL = "ws://" + strings.TrimPrefix(mockServer.URL, "http://") + "/edge/v1"
+
+	audio, err := SynthesizeEdgeTTS(context.Background(), nil, "hello", "en-US-AriaNeural")
+	if err != nil {
+		t.Fatalf("synthesize after transient reset: %v", err)
+	}
+	if string(audio) != string(audioPayload) {
+		t.Errorf("audio = %q, want %q", audio, audioPayload)
+	}
+	mu.Lock()
+	got := attempts
+	mu.Unlock()
+	if got != 2 {
+		t.Errorf("attempts = %d, want 2 (one reset, one success)", got)
 	}
 }
 
