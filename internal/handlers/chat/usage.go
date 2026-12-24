@@ -285,6 +285,32 @@ func cacheCreationSplitJSON(usage *translator.OpenAIUsage) string {
 	return out
 }
 
+// estimateUsageIfMissing fills zero input/output token counts from the request
+// body and the captured response buffer. It is shared by the completion log
+// line and the usage ledger so the console shows the same figures the database
+// records when an upstream omits usage.
+func estimateUsageIfMissing(usage *translator.OpenAIUsage, requestBody []byte, metrics *streamMetrics) {
+	if usage == nil {
+		return
+	}
+	if usage.PromptTokens == 0 && len(requestBody) > 0 {
+		usage.PromptTokens = CountValueChars(requestBody) / 4
+		if usage.PromptTokens == 0 {
+			usage.PromptTokens = 1
+		}
+	}
+	if usage.CompletionTokens == 0 && metrics != nil && metrics.ResponseBuf.Len() > 0 {
+		raw := metrics.ResponseBuf.Bytes()
+		if len(raw) > constants.MaxResponseContentLen {
+			raw = raw[:constants.MaxResponseContentLen]
+		}
+		usage.CompletionTokens = CountValueChars(raw) / 4
+		if usage.CompletionTokens == 0 {
+			usage.CompletionTokens = 1
+		}
+	}
+}
+
 func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *translator.OpenAIUsage, latencyMs int64, requestBody []byte, metrics *streamMetrics) {
 	if usage == nil {
 		usage = &translator.OpenAIUsage{}
@@ -298,21 +324,12 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		if len(respContent) > constants.MaxResponseContentLen {
 			respContent = truncateDetailText(respContent, constants.MaxResponseContentLen, "...[truncated]")
 		}
-		metrics.OutputTokens = usage.CompletionTokens
 	}
 
 	// Fallback token estimation if upstream emitted zero tokens
-	if usage.PromptTokens == 0 && len(requestBody) > 0 {
-		usage.PromptTokens = CountValueChars(requestBody) / 4
-		if usage.PromptTokens == 0 {
-			usage.PromptTokens = 1
-		}
-	}
-	if usage.CompletionTokens == 0 && len(respContent) > 0 {
-		usage.CompletionTokens = CountValueChars(respContent) / 4
-		if usage.CompletionTokens == 0 {
-			usage.CompletionTokens = 1
-		}
+	estimateUsageIfMissing(usage, requestBody, metrics)
+	if metrics != nil {
+		metrics.OutputTokens = usage.CompletionTokens
 	}
 
 	totalTokens := usage.PromptTokens + usage.CompletionTokens

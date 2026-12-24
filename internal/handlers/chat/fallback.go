@@ -1466,6 +1466,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 		if usage == nil {
 			usage = &translator.OpenAIUsage{}
 		}
+		estimateUsageIfMissing(usage, body, metrics)
 		log.Line(reqTag, "📊", log.FormatDoneLine(log.DoneLine{
 			TotalMs:    latencyMs,
 			TTFTMs:     metrics.TTFT,

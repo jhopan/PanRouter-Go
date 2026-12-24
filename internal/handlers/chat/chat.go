@@ -80,6 +80,13 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Ask OpenAI-compatible upstreams for the terminal usage chunk on streams
+	// so the completion line and usage ledger carry real counts instead of
+	// zeros. Providers that cannot carry the field strip it in their executor.
+	if reqBody.Stream {
+		body = ensureOpenAIStreamUsage(body)
+	}
+
 	// Pre-filter on raw body bytes: only decode/inspect conversation history
 	// for stalled tool loops when the request actually carries tool calls.
 	// Keeps every non-tool request zero-cost (per §4.A, §4.G).
