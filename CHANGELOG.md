@@ -1,5 +1,59 @@
 # Changelog
 
+## [v1.0.32] - 2026-12-25
+
+### feat(agnes): add Agnes Video lane (max 12 seconds)
+
+- Added `video` service kind to the Agnes provider and registered `agnes-video-2.5-flash`, `agnes-video-2.5`, and `agnes-video-3.0-preview` as video models in backend and dashboard catalogs.
+- Added dedicated Agnes video handler for `POST /v1/videos/generations`: creates a task via `POST /v1/videos`, polls `GET /agnesapi?video_id=...&model_name=...`, and returns the completed video URL in both `url` and `data[0].url`.
+- Duration is clamped to the supported range (minimum 4 seconds, maximum 12 seconds; default 5 seconds). Supports text, keyframe, and reference modes.
+- Verified: `go test ./internal/handlers/media/ -count=1`; `go test ./internal/providers/ -run "TestAggregatorProviders|TestAgnes|TestGetProviderModelKind" -count=1`; `cd web && bun run build`.
+
+### fix(chat): request and display streaming usage counts
+
+- `POST /v1/chat/completions` now injects `stream_options.include_usage=true` when the client did not supply `stream_options` (for example Agnes streaming), so the completion log and `usageHistory` record upstream prompt/completion tokens instead of `IN 0 / OUT 0`.
+- The completion `DONE` line now uses the same missing-usage estimation as the usage ledger, so providers that ignore `include_usage` still show non-zero counts in the console.
+- Verified: `go test ./internal/handlers/chat/ -run "TestEnsureOpenAIStreamUsage|TestEstimateUsageIfMissing|TestHandleChatCompletions_StreamingAsksAndRecordsUsage" -count=1`; streaming/usage regression subset passed.
+
+### docs(cli-tools): align Oh My Pi setup with proxy discovery
+
+- Updated the Oh My Pi guide in CLI & IDE Tools to include PanRouter's current `disableStrictTools: true` and `discovery: { type: proxy }` provider fields alongside the existing model entry.
+- Verified: `bun run ratchet:svelte` (0 unresolved, 65 errors vs baseline 71), `bunx oxlint --deny-warnings`, `bun run build`.
+
+### fix(tts): retry transient Edge Read Aloud resets and prefer IPv4
+
+- `synthesizeEdgeChunk` now retries transient Edge Read Aloud failures (TCP reset/abort, EOF, timeout, WebSocket abnormal close, HTTP 429/5xx handshake) up to 3 attempts with exponential backoff, while still returning immediately on non-retryable 4xx or once partial audio has arrived.
+- Direct Edge TTS connections now prefer IPv4 addresses before IPv6, since Edge's IPv6 path intermittently reset before the first audio frame; proxy connections keep their configured dialer.
+- Verified: `go test ./internal/handlers/media/ -run "TestTTS_EdgeTTS|TestEdgeSplitText" -count=1`, `go test ./internal/handlers/media/ -run TestLiveTTS_Edge -count=1`, `go test ./internal/handlers/media/ -count=1`, and `go build ./internal/handlers/media/`.
+
+### feat(media): add Gemini Web image generation lane
+
+- Added a Gemini Web image lane for `POST /v1/images/generations` (`gemini-web/gemini-image`). Gemini Web has no separate image API; the lane sends the prompt through the existing `StreamGenerate` chat turn and extracts generated image URLs from `candidate[12]` frames.
+- Downloads generated images through the existing stealth/session cookie stack, follows redirects with cookies preserved, retries a full-size URL suffix when needed, and returns `b64_json` plus `mime_type`.
+- Added `gemini-image` to the Gemini Web catalog, marked it as an image model, and registered the provider for image service kind.
+- Verified: `go test ./internal/proxy/executor/ -run "GeminiWeb" -count=1`; `go test ./internal/handlers/media/ -run "GeminiWeb|GeminiImage|HandleImages" -count=1`; `go test ./internal/providers/ -run "TestBrowserLoginProvidersInCatalog|TestGetProviderModelKind" -count=1`; `go build ./...`; frontend `bun run ratchet:svelte`, `bunx oxlint --deny-warnings`, and `bun run build`.
+
+### feat(web): add ChatGPT Web chat + image and Gemini Web video
+
+- Added the `chatgpt-web` (`cg`) web-cookie provider with chat and image service kinds:
+  - Chat: plain-HTTP ChatGPT web conversation flow (session token, Sentinel prepare/requirements + PoW, `/f/conversation` SSE, conversation polling).
+  - Image: ChatGPT `picture_v2` flow (`/f/conversation` with `system_hints`, file/sediment resolution, authenticated file download).
+  - Added cookie validation through `/api/auth/session`.
+- Added `gemini-web` video support (`gemini-web/gemini-video`):
+  - StreamGenerate media turn (`inner[49]=11`, aspect slot `inner[55]`), hNvQHb history polling, response-data download link selection, and MP4/protobuf extraction.
+  - Registered Gemini Web for the `video` service kind and added `gemini-video` to the catalog/frontend.
+- Updated model catalogs, aliases, capabilities, frontend artwork alias, and tests.
+- Verified: `go test ./internal/providers/ -count=1`, targeted executor/media/dashboard tests, `go build ./...`, `bun test src/lib/models.test.ts`, `bun run ratchet:svelte`, `bunx oxlint --deny-warnings`, `bun run build`.
+
+### feat(media): wire free web media providers uc-web, veoaifree-web, grok-web
+
+- Registered `uc-web` (Uncensored Web, cookie) and `veoaifree-web` (Veo AI Free, no auth) with `image` and `video` service kinds so they appear under Text to Image and Video. `grok-web` now declares `image` and `video` alongside `llm`.
+- Added `uc-web` and `veoaifree-web` model blocks with `kind` values in `web/src/lib/models.ts`, and tagged `grok-image` / `grok-video` with their kinds so media detail pages list them.
+- Marked `uc-web` and `veoaifree-web` as artworkless (initials badge) in `web/src/components/connections/types.ts`.
+- Published aliases `uc` and `veo-free` in `internal/providers/registry_aliases.go`.
+- Note: Google Flow is not wired as a provider. Its generation RPCs on `flow.google.com` require a browser-minted single-use reCAPTCHA token; users running `gflow serve` can add it as an OpenAI-compatible custom endpoint.
+- Verified: `go test ./internal/providers/ -count=1`; `go test ./internal/handlers/media/ -run "TestUcWeb|TestVeoFree|TestGrokWeb" -count=1`; `go test ./internal/handlers/dashboard/ -run TestValidate -count=1`; `bun run ratchet:svelte`; `bunx oxlint --deny-warnings`; `bun run build`.
+
 ## [v1.0.31] - 2026-12-22
 
 ### fix(qoder): sync CLI 1.1.86 identity headers and queue correlation
