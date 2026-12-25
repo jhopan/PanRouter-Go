@@ -383,7 +383,7 @@ func geminiWebNormalizeTimestamp(value string) string {
 // same way the chat path keys it, so both share one connection and one token
 // cache for the same credential.
 func geminiWebSessionForCredential(credential string) *geminiWebSession {
-	credential = strings.TrimSpace(credential)
+	credential = geminiWebCookieHeader(&Request{APIKey: credential})
 	endpoints := geminiWebEndpointsFor(nil)
 	key := credential + "\x00" + endpoints.origin
 	geminiWebSessionMu.Lock()
