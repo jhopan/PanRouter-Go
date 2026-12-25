@@ -37,7 +37,49 @@ var (
 	// image to the session that uploaded it, so it is read alongside the other
 	// page tokens.
 	geminiWebPushIDRe = regexp.MustCompile(`"(?:qKIAYe|q2k)":"(feeds/[a-z0-9]+)"`)
+	// The signed-in page carries the account identity in its bootstrap data.
+	// These patterns are tried in order; the generic fallback is only used when
+	// none of the named fields is present.
+	geminiWebEmailPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`"email"\s*:\s*"([^"]+)"`),
+		regexp.MustCompile(`"displayEmail"\s*:\s*"([^"]+)"`),
+		regexp.MustCompile(`"defaultEmail"\s*:\s*"([^"]+)"`),
+		regexp.MustCompile(`"identifier"\s*:\s*"([^"]+)"`),
+	}
+	geminiWebEmailAnyRe = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
+
+// GeminiWebEmailFromHTML extracts the signed-in account email from the
+// Gemini Web bootstrap page. Exported so the dashboard validate probe reads it
+// from the same response it already fetches.
+func GeminiWebEmailFromHTML(html string) string {
+	return geminiWebEmailFromHTML(html)
+}
+
+func geminiWebEmailFromHTML(html string) string {
+	for _, pattern := range geminiWebEmailPatterns {
+		if m := pattern.FindStringSubmatch(html); len(m) >= 2 {
+			if email := normalizeGeminiWebEmail(m[1]); email != "" {
+				return email
+			}
+		}
+	}
+	return normalizeGeminiWebEmail(geminiWebEmailAnyRe.FindString(html))
+}
+
+func normalizeGeminiWebEmail(raw string) string {
+	value := strings.TrimSpace(raw)
+	value = strings.ReplaceAll(value, `\u0040`, "@")
+	value = strings.ReplaceAll(value, `\x40`, "@")
+	value = strings.ReplaceAll(value, "&#64;", "@")
+	value = strings.ReplaceAll(value, "&commat;", "@")
+	value = strings.ReplaceAll(value, `\"`, `"`)
+	value = strings.ReplaceAll(value, `\\`, `\`)
+	if !geminiWebEmailAnyRe.MatchString(value) {
+		return ""
+	}
+	return value
+}
 
 // Gemini Web answers an anonymous visitor: `gemini.google.com/app` issues the
 // session tokens to a plain HTTP client, and StreamGenerate serves a turn with
@@ -221,6 +263,9 @@ type geminiWebTokens struct {
 	// bl and fSid are required: without them a call cannot be formed at all.
 	bl   string
 	fSid string
+	// email is the signed-in account address read from the bootstrap page.
+	// Anonymous sessions have none.
+	email string
 	// at is the anti-CSRF token posted as the `at` form field. The site issues
 	// it to a signed-in page and omits it for an anonymous visitor, so it is
 	// optional — but when a cookie is configured and this is still empty the
@@ -275,7 +320,7 @@ func (s *geminiWebSession) refreshTokens(ctx context.Context) (geminiWebTokens, 
 	if len(bl) < 2 || len(fSid) < 2 || bl[1] == "" || fSid[1] == "" {
 		return geminiWebTokens{}, fmt.Errorf("gemini-web: %s did not carry session tokens (HTTP %d)", s.endpoints.app, response.StatusCode)
 	}
-	tokens := geminiWebTokens{bl: bl[1], fSid: fSid[1]}
+	tokens := geminiWebTokens{bl: bl[1], fSid: fSid[1], email: geminiWebEmailFromHTML(html)}
 	if at := geminiWebAtRe.FindStringSubmatch(html); len(at) >= 2 {
 		tokens.at = at[1]
 	}

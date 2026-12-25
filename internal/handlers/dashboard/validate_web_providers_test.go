@@ -276,6 +276,33 @@ func TestValidateGeminiWebDoesNotMistakeTheRegistryConstantForARejection(t *test
 	}
 }
 
+// TestValidateGeminiWebAcceptsCookieEditorJSONAndReturnsAccountEmail proves the
+// add form can paste a Cookie-Editor JSON export directly and gets the signed-in
+// account address back for the connection name.
+func TestValidateGeminiWebAcceptsCookieEditorJSONAndReturnsAccountEmail(t *testing.T) {
+	calls := withProbeStub(t, func(_ int, p capturedProbe) (int, []byte, error) {
+		if strings.Contains(p.url, "batchexecute") {
+			return http.StatusOK, []byte(`[["wrb.fr","otAQ7b","[6,[],[],[[\"cf41b0e0dd7d53e5\",\"Flash-Lite\"]]]"]]`), nil
+		}
+		return http.StatusOK, []byte(`<html><script>window.WIZ_global_data={"email":"user@example.com"};</script></html>`), nil
+	})
+
+	cookieJSON := `[{"domain":".google.com","name":"__Secure-1PSID","value":"psid"},{"domain":".google.com","name":"__Secure-1PSIDTS","value":"sidts"}]`
+	rec, out := postValidate(t, `{"provider":"gemini-web","apiKey":`+quoteJSON(cookieJSON)+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if out["valid"] != true {
+		t.Errorf("valid = %v, want true for a JSON cookie export (error: %v)", out["valid"], out["error"])
+	}
+	if out["email"] != "user@example.com" {
+		t.Errorf("email = %v, want user@example.com", out["email"])
+	}
+	if len(*calls) != 2 {
+		t.Errorf("probes = %d, want 2 (registry + account page)", len(*calls))
+	}
+}
+
 // TestValidateGeminiWebAcceptsAWorkingCookie proves a model registry is read as a
 // valid credential rather than as an unparsed body.
 func TestValidateGeminiWebAcceptsAWorkingCookie(t *testing.T) {

@@ -20,6 +20,42 @@ func TestGeminiWebCookieHeaderExpandsCookieEditorJSON(t *testing.T) {
 	}
 }
 
+func TestGeminiWebEmailFromHTML(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want string
+	}{
+		{
+			name: "named email field",
+			html: `<script>window.WIZ_global_data={"email":"user@example.com"};</script>`,
+			want: "user@example.com",
+		},
+		{
+			name: "display email field",
+			html: `<script>{"displayEmail":"display@example.com"}</script>`,
+			want: "display@example.com",
+		},
+		{
+			name: "escaped at sign",
+			html: `<script>{"email":"escaped\u0040example.com"}</script>`,
+			want: "escaped@example.com",
+		},
+		{
+			name: "anonymous page",
+			html: `<html>no account here</html>`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GeminiWebEmailFromHTML(tc.html); got != tc.want {
+				t.Errorf("GeminiWebEmailFromHTML() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGeminiWebSessionForCredentialNormalizesCookieJSON(t *testing.T) {
 	raw := `[
 		{"domain": ".google.com", "name": "__Secure-1PSID", "value": "sid-session"},

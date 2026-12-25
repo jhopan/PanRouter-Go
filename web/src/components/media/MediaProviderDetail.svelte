@@ -68,7 +68,7 @@
   let credentialPlaceholder = $derived(
     isCookieProvider
       ? provider.id === 'gemini-web'
-        ? '__Secure-1PSID=...; __Secure-1PSIDTS=...'
+        ? 'Paste Cookie-Editor JSON or __Secure-1PSID=...; __Secure-1PSIDTS=...'
         : provider.id === 'chatgpt-web'
           ? '__Secure-next-auth.session-token=...'
           : 'Cookie header'
@@ -241,11 +241,21 @@
     isSavingConn = true
     newConnError = ''
     try {
+      let name = newConnName.trim()
+      if (!name && provider.id === 'gemini-web') {
+        try {
+          const res = await api.validateProvider({ provider: provider.id, apiKey: newConnKey.trim() })
+          if (res.email) name = res.email
+        } catch {
+          // Keep the fallback name; the connection is still saved.
+        }
+        if (!name) name = 'Gemini Web'
+      }
       await api.createConnection({
         provider: provider.id,
         authType: credentialKind,
         apiKey: newConnKey.trim(),
-        name: newConnName.trim() || undefined,
+        name: name || undefined,
         isActive: 1
       })
       showAddConnModal = false
@@ -1503,7 +1513,8 @@
             others, copy the WHOLE cookie header of a signed-in tab (DevTools → Application → Cookies)
             including <span class="font-mono">__Secure-1PSIDTS</span>. That cookie is what carries the
             session into the model registry; without it the site answers as an anonymous visitor, so
-            the session stays on one model.
+            the session stays on one model. You can paste the whole Cookie-Editor JSON export
+            directly; no need to convert it to a Cookie header.
           </p>
           <p class="mt-1">
             <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an

@@ -96,7 +96,7 @@
         ? providerId === 'grok-web'
           ? 'sso=xxxxx... or just the raw value'
           : providerId === 'gemini-web'
-            ? '__Secure-1PSID=...; __Secure-1PSIDTS=...'
+            ? 'Paste Cookie-Editor JSON or __Secure-1PSID=...; __Secure-1PSIDTS=...'
             : providerId === 'chatgpt-web'
               ? '__Secure-next-auth.session-token=...'
               : 'eyJhbGciOi...'
@@ -140,6 +140,8 @@
   let validation = $state<'success' | 'failed' | null>(null)
   /** Set when the backend has no probe for this provider — no Valid/Invalid claim. */
   let validationNote = $state('')
+  /** Account email reported by the provider probe (Gemini Web). */
+  let validatedEmail = $state('')
   let saving = $state(false)
   /** The throwaway-browser sign-in is running, or its outcome. */
   let browserLogin = $state<'running' | 'done' | 'failed' | null>(null)
@@ -194,6 +196,7 @@
     validating = false
     validation = null
     validationNote = ''
+    validatedEmail = ''
     saving = false
     bulkText = ''
     bulkResult = null
@@ -262,6 +265,12 @@
       }
       validation = res.valid ? 'success' : 'failed'
       validationNote = res.valid ? '' : res.error || 'Invalid API key'
+      if (res.email) {
+        validatedEmail = res.email
+        if (providerId === 'gemini-web' && !formName.trim()) {
+          formName = res.email
+        }
+      }
       return res.valid
     } catch (err) {
       validation = 'failed'
@@ -393,7 +402,7 @@
    */
   let saveDisabled = $derived(
     saving ||
-      (!isOllamaLocal && !formName.trim()) ||
+      (!isOllamaLocal && !formName.trim() && providerId !== 'gemini-web') ||
       (!credentialIsOptional && !formApiKey.trim()) ||
       (isCompatible && !formDefaultModel.trim()) ||
       (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization)) ||
@@ -413,10 +422,12 @@
     try {
       // Validate before saving so the connection gets a real test status.
       const isValid = await runValidation()
+      const resolvedName =
+        formName.trim() || (providerId === 'gemini-web' ? validatedEmail || 'Gemini Web' : '')
       await onSubmit({
         provider: providerId,
         authType: connectionAuthType,
-        name: formName.trim(),
+        name: resolvedName,
         apiKey: formApiKey,
         priority: formPriority,
         proxyPoolId: formProxyPoolId === NONE_PROXY_POOL_VALUE ? null : formProxyPoolId,
@@ -750,7 +761,8 @@
                   others, copy the WHOLE cookie header of a signed-in tab (DevTools → Application → Cookies)
                   including <span class="font-mono">__Secure-1PSIDTS</span>. That cookie is what carries the
                   session into the model registry; without it the site answers as an anonymous visitor, so
-                  the session stays on one model.
+                  the session stays on one model. You can paste the whole Cookie-Editor JSON export
+                  directly; no need to convert it to a Cookie header.
                 </p>
                 <p class="mt-1">
                   <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an

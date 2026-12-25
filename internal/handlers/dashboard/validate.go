@@ -154,6 +154,7 @@ var validateProbeDo = func(ctx context.Context, method, rawURL string, headers m
 type validateOutcome struct {
 	valid     bool
 	message   string
+	email     string
 	supported bool
 }
 
@@ -220,6 +221,9 @@ func (h *DashboardHandler) HandleValidateProvider(w http.ResponseWriter, r *http
 	}
 
 	payload := map[string]any{"valid": out.valid, "supported": true, "error": nil}
+	if out.email != "" {
+		payload["email"] = out.email
+	}
 	if !out.valid {
 		message := out.message
 		if message == "" {

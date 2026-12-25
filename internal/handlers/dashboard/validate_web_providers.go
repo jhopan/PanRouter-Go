@@ -234,7 +234,16 @@ func validateGeminiWeb(ctx context.Context, apiKey string) validateOutcome {
 	if !executor.GeminiWebHasSessionTimestamp(cookie) {
 		return validateOutcome{supported: true, message: geminiWebUnsignedCookieAdvice}
 	}
-	return validateOutcome{valid: true, supported: true}
+	email := ""
+	if pageStatus, page, pageErr := validateProbeDo(ctx, http.MethodGet,
+		"https://gemini.google.com/app", geminiWebProbeHeaders(cookie), nil); pageErr == nil && pageStatus == http.StatusOK {
+		email = executor.GeminiWebEmailFromHTML(string(page))
+	}
+	return validateOutcome{
+		valid:     true,
+		supported: true,
+		email:     email,
+	}
 }
 
 // geminiWebUnsignedCookieAdvice names the credential that cannot reach the

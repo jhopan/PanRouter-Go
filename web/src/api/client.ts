@@ -680,6 +680,8 @@ export interface ValidateProviderResult {
   supported: boolean
   valid: boolean
   error?: string
+  /** Signed-in account address when the provider can report it (Gemini Web). */
+  email?: string
 }
 
 export interface ProviderNode {
@@ -1502,14 +1504,17 @@ export const api = {
     providerSpecificData?: Record<string, unknown>
   }): Promise<ValidateProviderResult> => {
     try {
-      const res = await request<{ valid?: boolean; supported?: boolean; error?: string | null }>(
-        '/api/providers/validate',
-        { method: 'POST', body: JSON.stringify(payload) }
-      )
+      const res = await request<{
+        valid?: boolean
+        supported?: boolean
+        error?: string | null
+        email?: string | null
+      }>('/api/providers/validate', { method: 'POST', body: JSON.stringify(payload) })
       return {
         supported: res.supported !== false,
         valid: res.valid === true,
         error: typeof res.error === 'string' && res.error ? res.error : undefined,
+        email: typeof res.email === 'string' && res.email ? res.email : undefined,
       }
     } catch {
       // 400 "Provider validation not supported" and transport errors both land here.
