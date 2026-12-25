@@ -589,6 +589,11 @@ var KnownProviders = map[string]ProviderConfig{
 	// anonymous session is served one, a signed-in one several. Requiring a
 	// cookie would turn a plug-and-play provider into one that is not, for no
 	// gain.
+	"chatgpt-web": {
+		BaseURL:    "https://chatgpt.com",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
 	"gemini-web": {
 		BaseURL:       "https://gemini.google.com/app",
 		AuthHeader:    "Authorization",

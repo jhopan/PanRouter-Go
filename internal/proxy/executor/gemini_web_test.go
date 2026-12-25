@@ -1370,9 +1370,9 @@ func TestGeminiWebCatalogueNamesAllResolve(t *testing.T) {
 		t.Fatal("gemini-web publishes no models")
 	}
 	for _, name := range catalogued {
-		// The image lane sends a chat prompt instead of selecting a registry
-		// model, so it is not expected to resolve as a chat model.
-		if providers.GetProviderModelKind("gemini-web", name) == "image" {
+		// Media lanes (image/video) send a media-tool prompt instead of selecting
+		// a chat registry model, so they are not expected to resolve as chat models.
+		if providers.GetProviderModelKind("gemini-web", name) != "" {
 			continue
 		}
 		if geminiWebResolveModel(registry, name) == nil {

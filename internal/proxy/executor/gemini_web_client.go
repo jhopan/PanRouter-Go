@@ -354,6 +354,11 @@ func geminiWebFormBody(at, freq string) string {
 	return body.Encode()
 }
 
+type geminiWebTurnOptions struct {
+	tool        int
+	videoAspect int
+}
+
 // streamTurn runs one turn and hands every parsed line to onLine, in order.
 func (s *geminiWebSession) streamTurn(
 	ctx context.Context,
@@ -361,6 +366,18 @@ func (s *geminiWebSession) streamTurn(
 	thinkingLevel int,
 	model *geminiWebModel,
 	attachments []geminiWebAttachment,
+	onLine func(*geminiWebLine) error,
+) error {
+	return s.streamTurnWithOptions(ctx, prompt, thinkingLevel, model, attachments, geminiWebTurnOptions{}, onLine)
+}
+
+func (s *geminiWebSession) streamTurnWithOptions(
+	ctx context.Context,
+	prompt string,
+	thinkingLevel int,
+	model *geminiWebModel,
+	attachments []geminiWebAttachment,
+	options geminiWebTurnOptions,
 	onLine func(*geminiWebLine) error,
 ) error {
 	tokens, err := s.tokens(ctx)
@@ -380,7 +397,7 @@ func (s *geminiWebSession) streamTurn(
 	if model != nil {
 		modelNumber = model.Number
 	}
-	inner := geminiWebBuildInner(prompt, thinkingLevel, modelNumber, attachments)
+	inner := geminiWebBuildInnerWithOptions(prompt, thinkingLevel, modelNumber, attachments, options.tool, options.videoAspect)
 	uuid := geminiWebRequestUUID()
 	inner[geminiWebSlotRequestUUID] = uuid
 	innerJSON, err := json.Marshal(inner)

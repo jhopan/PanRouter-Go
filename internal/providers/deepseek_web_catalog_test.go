@@ -44,7 +44,18 @@ func TestBrowserLoginProvidersInCatalog(t *testing.T) {
 			models: []string{
 				"gemini-3.1-pro", "gemini-3.7-flash", "gemini-3.1-flash-lite",
 				"gemini-pro", "gemini-flash", "gemini-flash-lite", "gemini-argon",
-				"gemini-3-pro", "gemini-4-argon", "gemini-image",
+				"gemini-3-pro", "gemini-4-argon", "gemini-image", "gemini-video",
+			},
+		},
+		{
+			id:      "chatgpt-web",
+			baseURL: "https://chatgpt.com",
+			alias:   "cg",
+			models: []string{
+				"gpt-5-6", "gpt-5-6-thinking", "gpt-5-6-pro",
+				"gpt-5.6-luna-free", "gpt-5.6-luna-free-thinking",
+				"gpt-5-5-instant", "gpt-5-5-thinking", "gpt-5-5-pro",
+				"gpt-image-2",
 			},
 		},
 	}
@@ -105,6 +116,11 @@ func TestBrowserLoginProvidersAreIsolated(t *testing.T) {
 			alias:   "gweb",
 			want:    "gemini-web",
 			notThis: []string{"gemini", "gemini-cli", "gc"},
+		},
+		{
+			alias:   "cg",
+			want:    "chatgpt-web",
+			notThis: []string{"codex", "openai", "cx"},
 		},
 	}
 
@@ -168,6 +184,9 @@ func TestGeminiWebIsReachableWithoutACredential(t *testing.T) {
 // that sees those flags set will send a request the provider cannot serve.
 func TestGeminiWebAdvertisesOnlyWhatTheWebSurfaceHas(t *testing.T) {
 	for _, model := range GetProviderModels("gemini-web") {
+		if GetProviderModelKind("gemini-web", model) != "" {
+			continue
+		}
 		caps := GetCapabilitiesForModel("gemini-web", model)
 		if !caps.Vision {
 			t.Errorf("%s: the site's own composer takes an image, so vision must be advertised", model)

@@ -160,6 +160,39 @@ func deepSeekEnvelopeHasToken(body []byte) bool {
 // With no cookie there is nothing to check and nothing to complain about: the
 // site answers an anonymous visitor, which is why the executor does not
 // require a credential at all.
+// validateChatGptWeb checks the pasted cookie against /api/auth/session, the
+// endpoint the executor calls before every turn. It is read-only and does not
+// spend a model request.
+func validateChatGptWeb(ctx context.Context, apiKey string) validateOutcome {
+	cookie := executor.ChatGptWebCookieHeader(apiKey)
+	if strings.TrimSpace(cookie) == "" {
+		return validateOutcome{supported: true,
+			message: "Missing cookie — paste the chatgpt.com Cookie header containing __Secure-next-auth.session-token"}
+	}
+	headers := map[string]string{
+		"Cookie":     cookie,
+		"User-Agent": executor.ChatGptWebUserAgent(),
+		"Accept":     "application/json",
+	}
+	status, body, err := validateProbeDo(ctx, http.MethodGet, "https://chatgpt.com/api/auth/session", headers, nil)
+	if err != nil {
+		return validateOutcome{supported: true, message: err.Error()}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return validateOutcome{supported: true, message: "Invalid or expired ChatGPT cookie — re-copy from chatgpt.com DevTools → Cookies"}
+	}
+	if status != http.StatusOK {
+		return validateOutcome{supported: true, message: "chatgpt.com returned HTTP " + http.StatusText(status)}
+	}
+	var payload struct {
+		AccessToken string `json:"accessToken"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.AccessToken) == "" {
+		return validateOutcome{supported: true, message: "ChatGPT session is not signed in"}
+	}
+	return validateOutcome{valid: true, supported: true}
+}
+
 func validateGeminiWeb(ctx context.Context, apiKey string) validateOutcome {
 	cookie := executor.GeminiWebCookieHeader(apiKey)
 	if strings.TrimSpace(cookie) == "" {

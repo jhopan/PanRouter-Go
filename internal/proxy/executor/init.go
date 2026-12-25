@@ -74,6 +74,10 @@ func RegisterAll() {
 	// the session tokens, the nested request array and the line stream are not
 	// anything the shared passthrough can express.
 	Register("gemini-web", func() Executor { return ForwardGeminiWeb })
+	// chatgpt-web drives chatgpt.com's own web conversation protocol: Sentinel
+	// challenge headers, /f/conversation prepare + SSE, then a poll until the
+	// turn is complete. The shared passthrough cannot express that handshake.
+	Register("chatgpt-web", func() Executor { return ForwardChatGptWeb })
 	// grok-web posts to grok.com's conversations/new behind Cloudflare with a
 	// browser Cookie header and answers NDJSON, not an OpenAI stream — the
 	// shared passthrough cannot express the handshake or the wire shape.

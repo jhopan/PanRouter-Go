@@ -688,6 +688,22 @@ func init() {
 		"gemini-3-pro":          geminiWebCaps,
 		"gemini-4-argon":        geminiWebCaps,
 		"gemini-image":          {ImageOutput: true, Vision: true},
+		"gemini-video":          {},
+	}
+
+	// The plain-HTTP ChatGPT Web chat lane flattens text messages only; it does
+	// not upload attachments or recover tool calls. Image generation is the
+	// picture_v2 flow, so only gpt-image-2 advertises ImageOutput.
+	providerCapabilities["chatgpt-web"] = map[string]Capabilities{
+		"gpt-5-6":                    {},
+		"gpt-5-6-thinking":           {},
+		"gpt-5-6-pro":                {},
+		"gpt-5.6-luna-free":          {},
+		"gpt-5.6-luna-free-thinking": {},
+		"gpt-5-5-instant":            {},
+		"gpt-5-5-thinking":           {},
+		"gpt-5-5-pro":                {},
+		"gpt-image-2":                {ImageOutput: true},
 	}
 
 	providerCapabilities["opencode-go"] = map[string]Capabilities{

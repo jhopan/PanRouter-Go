@@ -69,6 +69,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "freebuff": "fb",
   "gemini": "gemini",
   "gemini-cli": "gc",
+  "chatgpt-web": "cg",
   "gemini-web": "gweb",
   "github": "gh",
   "gitlab": "gitlab",
@@ -2706,6 +2707,45 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "kind": "embedding"
     }
   ],
+  "chatgpt-web": [
+    {
+      "id": "gpt-5-6",
+      "name": "GPT-5.6 Sol — Instant"
+    },
+    {
+      "id": "gpt-5-6-thinking",
+      "name": "GPT-5.6 Sol — Thinking"
+    },
+    {
+      "id": "gpt-5-6-pro",
+      "name": "GPT-5.6 Sol — Pro"
+    },
+    {
+      "id": "gpt-5.6-luna-free",
+      "name": "GPT-5.6 Luna — Free"
+    },
+    {
+      "id": "gpt-5.6-luna-free-thinking",
+      "name": "GPT-5.6 Luna — Free Thinking"
+    },
+    {
+      "id": "gpt-5-5-instant",
+      "name": "GPT-5.5 — Instant"
+    },
+    {
+      "id": "gpt-5-5-thinking",
+      "name": "GPT-5.5 — Thinking"
+    },
+    {
+      "id": "gpt-5-5-pro",
+      "name": "GPT-5.5 — Pro"
+    },
+    {
+      "id": "gpt-image-2",
+      "name": "GPT Image 2 (web)",
+      "kind": "image"
+    }
+  ],
   "gemini-web": [
     {
       "id": "gemini-3.1-pro",
@@ -2747,6 +2787,11 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "id": "gemini-image",
       "name": "Gemini Image",
       "kind": "image"
+    },
+    {
+      "id": "gemini-video",
+      "name": "Gemini Video (Veo)",
+      "kind": "video"
     }
   ],
   "gh": [

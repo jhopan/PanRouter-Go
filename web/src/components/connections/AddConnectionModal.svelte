@@ -97,7 +97,9 @@
           ? 'sso=xxxxx... or just the raw value'
           : providerId === 'gemini-web'
             ? '__Secure-1PSID=...; __Secure-1PSIDTS=...'
-            : 'eyJhbGciOi...'
+            : providerId === 'chatgpt-web'
+              ? '__Secure-next-auth.session-token=...'
+              : 'eyJhbGciOi...'
         : isXaiApiKey
           ? 'xai-...'
           : providerId === 'qoder'

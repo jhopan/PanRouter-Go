@@ -31,6 +31,10 @@ const (
 	geminiWebSlotModelNumber = 79
 	// geminiWebSlotThinkingLevel selects Gemini's reasoning level.
 	geminiWebSlotThinkingLevel = 80
+	// geminiWebSlotTool selects the media backend (11 = Veo video, 14 = image).
+	geminiWebSlotTool = 49
+	// geminiWebSlotAspect carries the video aspect code (16 = 16:9, 17 = 9:16).
+	geminiWebSlotAspect = 55
 )
 
 // geminiWebThinkingLevels maps a requested effort onto the enum the site uses.
@@ -83,6 +87,10 @@ func geminiWebThinkingLevel(body geminiWebRequestEnvelope, model *geminiWebModel
 // signed-in session has other models and the registry reports their numbers,
 // so the resolved model's number goes here.
 func geminiWebBuildInner(prompt string, thinkingLevel int, modelNumber int, attachments []geminiWebAttachment) []any {
+	return geminiWebBuildInnerWithOptions(prompt, thinkingLevel, modelNumber, attachments, 0, 0)
+}
+
+func geminiWebBuildInnerWithOptions(prompt string, thinkingLevel int, modelNumber int, attachments []geminiWebAttachment, tool, videoAspect int) []any {
 	if thinkingLevel <= 0 {
 		thinkingLevel = geminiWebThinkingLevels["low"]
 	}
@@ -111,6 +119,12 @@ func geminiWebBuildInner(prompt string, thinkingLevel int, modelNumber int, atta
 	inner[68] = 1
 	inner[geminiWebSlotModelNumber] = modelNumber
 	inner[geminiWebSlotThinkingLevel] = thinkingLevel
+	if tool > 0 {
+		inner[geminiWebSlotTool] = tool
+	}
+	if videoAspect > 0 {
+		inner[geminiWebSlotAspect] = [][]int{{videoAspect}}
+	}
 	return inner
 }
 

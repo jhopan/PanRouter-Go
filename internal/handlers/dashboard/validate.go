@@ -483,6 +483,8 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 		return validatePerplexityWeb(ctx, apiKey)
 	case "deepseek-web":
 		return validateDeepSeekWeb(ctx, apiKey, psd)
+	case "chatgpt-web":
+		return validateChatGptWeb(ctx, apiKey)
 	case "gemini-web":
 		return validateGeminiWeb(ctx, apiKey)
 	case "qoder", "qoder-cn":
