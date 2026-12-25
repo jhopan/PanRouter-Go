@@ -1490,11 +1490,40 @@
           placeholder={credentialPlaceholder}
           class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500 font-mono"
         />
-        {#if provider.authHint}
+        {#if provider.authHint && provider.id !== 'gemini-web'}
           <p class="text-xs text-text-muted">{provider.authHint}</p>
         {/if}
       </div>
       {#if provider.id === 'gemini-web'}
+        <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
+          <p class="font-semibold text-text-main">Cookie login (optional)</p>
+          <p class="mt-1">
+            Optional. Works with no cookie at all — an anonymous
+            <span class="font-mono">gemini.google.com</span> session reaches one model. To reach the
+            others, copy the WHOLE cookie header of a signed-in tab (DevTools → Application → Cookies)
+            including <span class="font-mono">__Secure-1PSIDTS</span>. That cookie is what carries the
+            session into the model registry; without it the site answers as an anonymous visitor, so
+            the session stays on one model.
+          </p>
+          <p class="mt-1">
+            <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an
+            Incognito window that you close right after, not from a normal tab. Google rotates
+            <span class="font-mono">__Secure-1PSIDTS</span> every few minutes, and a browser that is
+            still open keeps rotating the same session — the router and the browser then cancel each
+            other's session out and the account is signed out. A closed Incognito window is not
+            rotating anything, so the router's renewal is the only one.
+          </p>
+          <p class="mt-1">
+            <a
+              href="https://gemini.google.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-primary underline"
+            >
+              Open gemini.google.com
+            </a>
+          </p>
+        </div>
         <div class="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
           <p class="text-xs font-semibold text-text-main">Sign in through a throwaway browser</p>
           <p class="text-xs text-text-muted mt-1">

@@ -729,7 +729,7 @@
                 Use a direct xAI API key from console.x.ai. This is separate from Grok Build OAuth.
               </p>
             {/if}
-            {#if isCookie && providerAuthHint}
+            {#if isCookie && providerAuthHint && providerId !== 'gemini-web'}
               <p class="text-xs text-text-muted">
                 {providerAuthHint}
                 {#if providerWebsite}
@@ -742,6 +742,35 @@
             {/if}
 
             {#if providerId === 'gemini-web'}
+              <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
+                <p class="font-semibold text-text-main">Cookie login (optional)</p>
+                <p class="mt-1">
+                  Optional. Works with no cookie at all — an anonymous
+                  <span class="font-mono">gemini.google.com</span> session reaches one model. To reach the
+                  others, copy the WHOLE cookie header of a signed-in tab (DevTools → Application → Cookies)
+                  including <span class="font-mono">__Secure-1PSIDTS</span>. That cookie is what carries the
+                  session into the model registry; without it the site answers as an anonymous visitor, so
+                  the session stays on one model.
+                </p>
+                <p class="mt-1">
+                  <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an
+                  Incognito window that you close right after, not from a normal tab. Google rotates
+                  <span class="font-mono">__Secure-1PSIDTS</span> every few minutes, and a browser that is
+                  still open keeps rotating the same session — the router and the browser then cancel each
+                  other's session out and the account is signed out. A closed Incognito window is not
+                  rotating anything, so the router's renewal is the only one.
+                </p>
+                <p class="mt-1">
+                  <a
+                    href="https://gemini.google.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-primary underline"
+                  >
+                    Open gemini.google.com
+                  </a>
+                </p>
+              </div>
               <!--
                 The warning is here rather than only in the catalog hint because
                 this is where the credential is pasted, and the mistake it warns
