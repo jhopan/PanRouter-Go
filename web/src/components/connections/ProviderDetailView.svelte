@@ -144,6 +144,9 @@
   let providerNoticeText = $derived(selectedCatalogItem?.notice?.text || '')
   let providerNoticeApiKeyUrl = $derived(selectedCatalogItem?.notice?.apiKeyUrl || '')
   let isOAuth = $derived(selectedCatalogItem?.category === 'oauth')
+  let isCookieProvider = $derived(
+    selectedCatalogItem?.authType === 'cookie' || selectedCatalogItem?.category === 'webCookie'
+  )
   let isClineOAuth = $derived(providerId === 'cline' || providerId === 'clinepass')
   let isPerchOAuth = $derived(providerId === 'perch-cli' || providerId === 'perch')
   let isPKCEOAuth = $derived(providerId === 'claude' || providerId === 'codex' || providerId === 'xai' || providerId === 'gitlab' || isPerchOAuth)
@@ -161,13 +164,15 @@
     providerId === 'xai' ? 'Grok Build OAuth' : providerId === 'kimi' ? 'Kimi Coding OAuth' : 'OAuth'
   )
   let apiKeyButtonLabel = $derived(
-    providerId === 'xai'
-      ? 'xAI API Key'
-      : providerId === 'kimi'
-        ? 'Kimi API Key'
-        : providerId === 'qoder'
-          ? 'PAT'
-          : 'API Key'
+    isCookieProvider
+      ? 'Cookie'
+      : providerId === 'xai'
+        ? 'xAI API Key'
+        : providerId === 'kimi'
+          ? 'Kimi API Key'
+          : providerId === 'qoder'
+            ? 'PAT'
+            : 'API Key'
   )
   let isDeviceOAuth = $derived(
     providerId === 'qoder' || providerId === 'kilocode' || providerId === 'grok-cli' ||
@@ -4062,7 +4067,7 @@
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2 flex-wrap">
                       <p class="text-sm font-medium truncate">
-                        {formatEmailLabel(conn.name || conn.email || (conn.authType === 'oauth' ? 'OAuth Account' : 'API Key Slot'), $emailPrivacy)}
+                        {formatEmailLabel(conn.name || conn.email || (conn.authType === 'oauth' ? 'OAuth Account' : conn.authType === 'cookie' ? 'Cookie Slot' : 'API Key Slot'), $emailPrivacy)}
                       </p>
                       {#if providerId === 'mistral'}
                         {#if specificData?.usageLane === 'vibe' || (conn.name && conn.name.toLowerCase().includes('vibe'))}
@@ -4147,7 +4152,7 @@
 
                       <!-- Auth type badge -->
                       <span class="inline-flex items-center gap-1.5 rounded-full font-semibold bg-surface-2 text-text-muted px-2 py-0.5 text-[10px]">
-                        {conn.authType === 'oauth' ? 'OAuth' : 'API Key'}
+                        {conn.authType === 'oauth' ? 'OAuth' : conn.authType === 'cookie' ? 'Cookie' : 'API Key'}
                       </span>
                       <!-- Freebuff Session status badge -->
                       {#if isFreebuff}

@@ -69,6 +69,16 @@ export const MEDIA_KIND_INFO: Record<MediaKind, MediaKindInfo> = {
   },
 }
 
+/** Web-cookie providers (Gemini Web, ChatGPT Web, ...) take a session cookie,
+ * not an API key. Media pages must store authType "cookie" so the probe and
+ * request path read the credential the same way the Providers page does. */
+export function mediaCredentialKind(provider: {
+  authType?: string
+  category?: string
+}): 'cookie' | 'apikey' {
+  return provider.authType === 'cookie' || provider.category === 'webCookie' ? 'cookie' : 'apikey'
+}
+
 export interface MediaProviderStats {
   total: number
   active: number

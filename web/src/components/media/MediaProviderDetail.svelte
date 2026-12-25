@@ -7,8 +7,9 @@
   import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
   import type { ProviderCatalogItem } from '../../lib/providers'
   import Badge from '../../lib/ui/Badge.svelte'
+  import Button from '../../lib/ui/Button.svelte'
   import ProviderArtwork from '../providers/ProviderArtwork.svelte'
-  import { type MediaKind, MEDIA_KIND_INFO } from './mediaTypes'
+  import { type MediaKind, MEDIA_KIND_INFO, mediaCredentialKind } from './mediaTypes'
   import NoAuthProxyCard from './NoAuthProxyCard.svelte'
   import TtsExampleCard from './TtsExampleCard.svelte'
   import SttExampleCard from './SttExampleCard.svelte'
@@ -57,6 +58,22 @@
 
   let kindTitle = $derived(KIND_LABELS[kind] || MEDIA_KIND_INFO[kind]?.title || kind)
   let parentPath = $derived(KIND_PATHS[kind] || `/dashboard/media-providers/${kind}`)
+
+  // Web-cookie providers (Gemini Web, ChatGPT Web, ...) take a session cookie,
+  // not an API key. Sending authType "apikey" made the media page store an
+  // empty credential and the probe take the wrong branch.
+  let credentialKind = $derived(mediaCredentialKind(provider))
+  let isCookieProvider = $derived(credentialKind === 'cookie')
+  let credentialLabel = $derived(isCookieProvider ? 'Cookie Value' : 'API Key / Token')
+  let credentialPlaceholder = $derived(
+    isCookieProvider
+      ? provider.id === 'gemini-web'
+        ? '__Secure-1PSID=...; __Secure-1PSIDTS=...'
+        : provider.id === 'chatgpt-web'
+          ? '__Secure-next-auth.session-token=...'
+          : 'Cookie header'
+      : 'Enter API key'
+  )
 
   // Strategy & Round Robin
   let isRoundRobin = $state(false)
@@ -113,6 +130,38 @@
   let newConnName = $state('')
   let newConnError = $state('')
   let isSavingConn = $state(false)
+  let browserLogin = $state<'running' | 'done' | 'failed' | null>(null)
+  let browserLoginNote = $state('')
+  let chromeImport = $state<'running' | 'done' | 'failed' | null>(null)
+  let chromeImportNote = $state('')
+
+  async function handleGeminiWebBrowserLogin() {
+    browserLogin = 'running'
+    browserLoginNote = 'A browser window is opening — sign in to Google there. It closes by itself.'
+    try {
+      const res = await api.geminiWebBrowserLogin()
+      newConnKey = res.cookie
+      browserLogin = 'done'
+      browserLoginNote = 'Signed in. The cookie is filled in below — save the connection.'
+    } catch (err) {
+      browserLogin = 'failed'
+      browserLoginNote = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function handleGeminiWebChromeImport() {
+    chromeImport = 'running'
+    chromeImportNote = 'Reading the browser…'
+    try {
+      const res = await api.geminiWebImportChrome()
+      newConnKey = res.cookie
+      chromeImport = 'done'
+      chromeImportNote = res.warning || 'The session is filled in below — save the connection.'
+    } catch (err) {
+      chromeImport = 'failed'
+      chromeImportNote = err instanceof Error ? err.message : String(err)
+    }
+  }
 
   let editingConn = $state<ProviderConnection | null>(null)
   let editConnName = $state('')
@@ -186,7 +235,7 @@
 
   async function handleSaveNewConnection() {
     if (!newConnKey.trim()) {
-      newConnError = 'API Key is required.'
+      newConnError = isCookieProvider ? 'Cookie is required.' : 'API Key is required.'
       return
     }
     isSavingConn = true
@@ -194,8 +243,8 @@
     try {
       await api.createConnection({
         provider: provider.id,
-        authType: 'apikey',
-        key: newConnKey.trim(),
+        authType: credentialKind,
+        apiKey: newConnKey.trim(),
         name: newConnName.trim() || undefined,
         isActive: 1
       })
@@ -1434,14 +1483,54 @@
         </div>
       {/if}
       <div class="flex flex-col gap-1.5">
-        <label class="text-xs font-medium text-text-muted">API Key / Token</label>
+        <label class="text-xs font-medium text-text-muted">{credentialLabel}</label>
         <input
           type="password"
           bind:value={newConnKey}
-          placeholder="Enter API key"
+          placeholder={credentialPlaceholder}
           class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500 font-mono"
         />
+        {#if provider.authHint}
+          <p class="text-xs text-text-muted">{provider.authHint}</p>
+        {/if}
       </div>
+      {#if provider.id === 'gemini-web'}
+        <div class="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
+          <p class="text-xs font-semibold text-text-main">Sign in through a throwaway browser</p>
+          <p class="text-xs text-text-muted mt-1">
+            Google rotates <span class="font-mono">__Secure-1PSIDTS</span> every few minutes. A throwaway
+            browser reads the session and closes so nothing keeps rotating it.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onclick={handleGeminiWebBrowserLogin}
+              disabled={browserLogin === 'running'}
+            >
+              {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onclick={handleGeminiWebChromeImport}
+              disabled={chromeImport === 'running'}
+            >
+              {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
+            </Button>
+          </div>
+          {#if browserLoginNote}
+            <p class="text-xs mt-2 {browserLogin === 'failed' ? 'text-red-500' : 'text-text-muted'}">
+              {browserLoginNote}
+            </p>
+          {/if}
+          {#if chromeImportNote}
+            <p class="text-xs mt-2 {chromeImport === 'failed' ? 'text-red-500' : 'text-text-muted'}">
+              {chromeImportNote}
+            </p>
+          {/if}
+        </div>
+      {/if}
       <div class="flex flex-col gap-1.5">
         <label class="text-xs font-medium text-text-muted">Display Name (optional)</label>
         <input
