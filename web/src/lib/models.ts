@@ -2742,6 +2742,11 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "gemini-4-argon",
       "name": "Gemini 4 Argon"
+    },
+    {
+      "id": "gemini-image",
+      "name": "Gemini Image",
+      "kind": "image"
     }
   ],
   "gh": [

@@ -4,6 +4,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -60,6 +61,7 @@ type geminiWebFrame struct {
 	RCID     string
 	Text     string
 	Thoughts string
+	Images   []string
 	Done     bool
 }
 
@@ -74,6 +76,7 @@ type geminiWebLine struct {
 	Started   bool
 	StreamEnd bool
 	Frames    []geminiWebFrame
+	Images    []string
 	RPCError  *geminiWebRPCError
 }
 
@@ -226,8 +229,74 @@ func (l *geminiWebLine) readPayload(pj []any) {
 			}
 		}
 		frame.Text, frame.Thoughts = sanitizeGeminiWebCandidate(frame.Text, frame.Thoughts)
+		frame.Images = geminiWebCandidateImageURLs(candidate)
+		for _, imageURL := range frame.Images {
+			if !slices.Contains(l.Images, imageURL) {
+				l.Images = append(l.Images, imageURL)
+			}
+		}
 		l.Frames = append(l.Frames, frame)
 	}
+}
+
+// geminiWebCandidateImageURLs extracts generated/web image URLs from a
+// candidate. Gemini Web puts generated images under candidate[12][7][0] and
+// web-image cards under candidate[12][1]; the exact nesting varies by build,
+// so walk the media slot and accept image URLs rather than hardcoding one
+// path. The site serves generated images from googleusercontent.com; local
+// mirrors/tests may serve an image path ending in a known extension.
+func geminiWebCandidateImageURLs(candidate []any) []string {
+	slot := jspbField(candidate, 12)
+	if slot == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var urls []string
+	var walk func(any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			trimmed := strings.TrimSpace(typed)
+			if !geminiWebIsImageURL(trimmed) || seen[trimmed] {
+				return
+			}
+			seen[trimmed] = true
+			urls = append(urls, trimmed)
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(slot)
+	return urls
+}
+
+// geminiWebIsImageURL recognizes an image URL Gemini Web can return. The
+// googleusercontent host is the production path; the extension check lets a
+// mirror or test serve a local image without weakening production matching.
+func geminiWebIsImageURL(raw string) bool {
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "googleusercontent.com/") || strings.Contains(lower, "/gg-dl/") {
+		return true
+	}
+	path := lower
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	for _, suffix := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDigits reports whether a line is the byte-count prefix the stream

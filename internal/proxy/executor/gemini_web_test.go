@@ -63,6 +63,8 @@ type geminiWebFakeUpstream struct {
 	uploadPath string
 	// uploadStatus overrides the HTTP status the upload answers with.
 	uploadStatus int
+	// imageBody is served at /image.png for generated-image download tests.
+	imageBody []byte
 }
 
 func newGeminiWebFakeUpstream(t *testing.T) *geminiWebFakeUpstream {
@@ -148,6 +150,9 @@ func (f *geminiWebFakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(f.streamStatus)
 		w.Write([]byte(f.streamBody))
+	case r.URL.Path == "/image.png":
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(f.imageBody)
 	case r.URL.Path == "/app":
 		page := "<html><script>window.WIZ_global_data = {"
 		if f.bl != "" {
@@ -1365,6 +1370,11 @@ func TestGeminiWebCatalogueNamesAllResolve(t *testing.T) {
 		t.Fatal("gemini-web publishes no models")
 	}
 	for _, name := range catalogued {
+		// The image lane sends a chat prompt instead of selecting a registry
+		// model, so it is not expected to resolve as a chat model.
+		if providers.GetProviderModelKind("gemini-web", name) == "image" {
+			continue
+		}
 		if geminiWebResolveModel(registry, name) == nil {
 			t.Errorf("catalogued model %q matches no registry entry, so it can never be served", name)
 		}

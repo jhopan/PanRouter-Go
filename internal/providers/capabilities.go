@@ -687,6 +687,7 @@ func init() {
 		"gemini-argon":          geminiWebCaps,
 		"gemini-3-pro":          geminiWebCaps,
 		"gemini-4-argon":        geminiWebCaps,
+		"gemini-image":          {ImageOutput: true, Vision: true},
 	}
 
 	providerCapabilities["opencode-go"] = map[string]Capabilities{
