@@ -48,6 +48,8 @@ var RegistryAliases = map[string]string{
 	"google-pse":        "gpse",
 	"grok-cli":          "gcli",
 	"grok-web":          "gw",
+	"uc-web":            "uc",
+	"veoaifree-web":     "veo-free",
 	"huggingface":       "hf",
 	"hyperbolic":        "hyp",
 	"iflow":             "if",

@@ -85,6 +85,8 @@ export const ARTWORKLESS_PROVIDERS: Record<string, true> = {
   'freemodel-dev': true,
   justdowork: true,
   orcarouter: true,
+  'uc-web': true,
+  'veoaifree-web': true,
   vyceai: true,
 }
 
