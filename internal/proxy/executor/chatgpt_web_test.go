@@ -133,3 +133,52 @@ func TestGenerateChatGptWebImage(t *testing.T) {
 		t.Errorf("image = %q, mime = %q", data, results[0].Mime)
 	}
 }
+
+func TestChatGptWebCookieHeader(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "empty",
+			raw:  "   ",
+			want: "",
+		},
+		{
+			name: "bare token",
+			raw:  "token-value",
+			want: "__Secure-next-auth.session-token=token-value",
+		},
+		{
+			name: "cookie header with prefix",
+			raw:  "Cookie: __Secure-next-auth.session-token=abc; oai-did=123",
+			want: "__Secure-next-auth.session-token=abc; oai-did=123",
+		},
+		{
+			name: "Cookie-Editor JSON array export",
+			raw: `[
+				{"domain": "chatgpt.com", "name": "__Secure-next-auth.session-token", "value": "sess-1", "httpOnly": true},
+				{"domain": ".chatgpt.com", "name": "oai-did", "value": "did-1"}
+			]`,
+			want: "__Secure-next-auth.session-token=sess-1; oai-did=did-1",
+		},
+		{
+			name: "Playwright storage state",
+			raw:  `{"cookies":[{"name":"__Secure-next-auth.session-token","value":"pw-1"},{"name":"oai-did","value":"did-2"}]}`,
+			want: "__Secure-next-auth.session-token=pw-1; oai-did=did-2",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ChatGptWebCookieHeader(tt.raw)
+			if got != tt.want {
+				t.Fatalf("ChatGptWebCookieHeader() = %q, want %q", got, tt.want)
+			}
+			if strings.ContainsAny(got, "\r\n") {
+				t.Fatalf("expanded cookie header still carries newlines: %q", got)
+			}
+		})
+	}
+}

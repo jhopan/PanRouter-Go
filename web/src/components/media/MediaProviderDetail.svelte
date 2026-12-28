@@ -70,7 +70,7 @@
       ? provider.id === 'gemini-web'
         ? 'Paste Cookie-Editor JSON or __Secure-1PSID=...; __Secure-1PSIDTS=...'
         : provider.id === 'chatgpt-web'
-          ? '__Secure-next-auth.session-token=...'
+          ? 'Paste Cookie-Editor JSON or __Secure-next-auth.session-token=...'
           : 'Cookie header'
       : 'Enter API key'
   )
@@ -135,11 +135,14 @@
   let chromeImport = $state<'running' | 'done' | 'failed' | null>(null)
   let chromeImportNote = $state('')
 
-  async function handleGeminiWebBrowserLogin() {
+  async function handleWebBrowserLogin() {
+    const isChatGpt = provider.id === 'chatgpt-web'
     browserLogin = 'running'
-    browserLoginNote = 'A browser window is opening — sign in to Google there. It closes by itself.'
+    browserLoginNote = isChatGpt
+      ? 'A browser window is opening — sign in to ChatGPT there. It closes by itself.'
+      : 'A browser window is opening — sign in to Google there. It closes by itself.'
     try {
-      const res = await api.geminiWebBrowserLogin()
+      const res = isChatGpt ? await api.chatGptWebBrowserLogin() : await api.geminiWebBrowserLogin()
       newConnKey = res.cookie
       browserLogin = 'done'
       browserLoginNote = 'Signed in. The cookie is filled in below — save the connection.'
@@ -149,11 +152,14 @@
     }
   }
 
-  async function handleGeminiWebChromeImport() {
+  async function handleWebChromeImport() {
     chromeImport = 'running'
     chromeImportNote = 'Reading the browser…'
     try {
-      const res = await api.geminiWebImportChrome()
+      const res =
+        provider.id === 'chatgpt-web'
+          ? await api.chatGptWebImportChrome()
+          : await api.geminiWebImportChrome()
       newConnKey = res.cookie
       chromeImport = 'done'
       chromeImportNote = res.warning || 'The session is filled in below — save the connection.'
@@ -242,14 +248,14 @@
     newConnError = ''
     try {
       let name = newConnName.trim()
-      if (!name && provider.id === 'gemini-web') {
+      if (!name && (provider.id === 'gemini-web' || provider.id === 'chatgpt-web')) {
         try {
           const res = await api.validateProvider({ provider: provider.id, apiKey: newConnKey.trim() })
           if (res.email) name = res.email
         } catch {
           // Keep the fallback name; the connection is still saved.
         }
-        if (!name) name = 'Gemini Web'
+        if (!name) name = provider.id === 'gemini-web' ? 'Gemini Web' : 'ChatGPT Web'
       }
       await api.createConnection({
         provider: provider.id,
@@ -1500,11 +1506,12 @@
           placeholder={credentialPlaceholder}
           class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background text-text-main focus:outline-none focus:border-brand-500 font-mono"
         />
-        {#if provider.authHint && provider.id !== 'gemini-web'}
+        {#if provider.authHint && provider.id !== 'gemini-web' && provider.id !== 'chatgpt-web'}
           <p class="text-xs text-text-muted">{provider.authHint}</p>
         {/if}
       </div>
-      {#if provider.id === 'gemini-web'}
+      {#if provider.id === 'gemini-web' || provider.id === 'chatgpt-web'}
+        {#if provider.id === 'gemini-web'}
         <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
           <p class="font-semibold text-text-main">Cookie login (optional)</p>
           <p class="mt-1">
@@ -1535,17 +1542,49 @@
             </a>
           </p>
         </div>
+        {:else}
+          <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
+            <p class="font-semibold text-text-main">Cookie login</p>
+            <p class="mt-1">
+              Copy the WHOLE cookie header of a signed-in
+              <span class="font-mono">chatgpt.com</span> tab (DevTools → Application → Cookies)
+              containing <span class="font-mono">__Secure-next-auth.session-token</span>. You can paste
+              the whole Cookie-Editor JSON export (or Playwright storage-state JSON) directly; no need to
+              convert it to a Cookie header.
+            </p>
+            <p class="mt-1">
+              <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an
+              Incognito window that you close right after (without signing out), not from a normal tab,
+              so the browser and the router do not compete over the same session.
+            </p>
+            <p class="mt-1">
+              <a
+                href="https://chatgpt.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-primary underline"
+              >
+                Open chatgpt.com
+              </a>
+            </p>
+          </div>
+        {/if}
         <div class="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
           <p class="text-xs font-semibold text-text-main">Sign in through a throwaway browser</p>
           <p class="text-xs text-text-muted mt-1">
-            Google rotates <span class="font-mono">__Secure-1PSIDTS</span> every few minutes. A throwaway
-            browser reads the session and closes so nothing keeps rotating it.
+            {#if provider.id === 'gemini-web'}
+              Google rotates <span class="font-mono">__Secure-1PSIDTS</span> every few minutes. A throwaway
+              browser reads the session and closes so nothing keeps rotating it.
+            {:else}
+              A throwaway browser opens with a disposable profile, reads the ChatGPT session cookies once
+              signed in, and closes so nothing else keeps using the same session.
+            {/if}
           </p>
           <div class="mt-2 flex flex-wrap gap-2">
             <Button
               type="button"
               variant="secondary"
-              onclick={handleGeminiWebBrowserLogin}
+              onclick={handleWebBrowserLogin}
               disabled={browserLogin === 'running'}
             >
               {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
@@ -1553,7 +1592,7 @@
             <Button
               type="button"
               variant="secondary"
-              onclick={handleGeminiWebChromeImport}
+              onclick={handleWebChromeImport}
               disabled={chromeImport === 'running'}
             >
               {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}

@@ -36,11 +36,26 @@ var (
 	chatGptWebConversation = regexp.MustCompile(`"conversation_id"\s*:\s*"([0-9a-f-]{36})"`)
 )
 
-// ChatGptWebCookieHeader normalizes the pasted ChatGPT credential into a Cookie
-// header. It accepts a full cookie header, a bare session token, or a
-// Playwright storage-state JSON with a cookies array.
 func ChatGptWebUserAgent() string { return chatGptWebUserAgent }
 
+type chatGptWebCookieEntry struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func joinChatGptWebCookieEntries(entries []chatGptWebCookieEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, c := range entries {
+		if c.Name != "" {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ChatGptWebCookieHeader normalizes the pasted ChatGPT credential into a Cookie
+// header. It accepts a full cookie header, a bare session token, a Cookie-Editor
+// JSON array export, or a Playwright storage-state JSON with a cookies array.
 func ChatGptWebCookieHeader(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -49,22 +64,21 @@ func ChatGptWebCookieHeader(raw string) string {
 	if strings.HasPrefix(strings.ToLower(s), "cookie:") {
 		s = strings.TrimSpace(s[len("cookie:"):])
 	}
+	if strings.HasPrefix(s, "[") {
+		var entries []chatGptWebCookieEntry
+		if err := json.Unmarshal([]byte(s), &entries); err == nil && len(entries) > 0 {
+			if joined := joinChatGptWebCookieEntries(entries); joined != "" {
+				return joined
+			}
+		}
+	}
 	if strings.HasPrefix(s, "{") {
 		var state struct {
-			Cookies []struct {
-				Name  string `json:"name"`
-				Value string `json:"value"`
-			} `json:"cookies"`
+			Cookies []chatGptWebCookieEntry `json:"cookies"`
 		}
 		if err := json.Unmarshal([]byte(s), &state); err == nil && len(state.Cookies) > 0 {
-			parts := make([]string, 0, len(state.Cookies))
-			for _, c := range state.Cookies {
-				if c.Name != "" {
-					parts = append(parts, c.Name+"="+c.Value)
-				}
-			}
-			if len(parts) > 0 {
-				return strings.Join(parts, "; ")
+			if joined := joinChatGptWebCookieEntries(state.Cookies); joined != "" {
+				return joined
 			}
 		}
 	}

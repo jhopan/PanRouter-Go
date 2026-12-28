@@ -98,7 +98,7 @@
           : providerId === 'gemini-web'
             ? 'Paste Cookie-Editor JSON or __Secure-1PSID=...; __Secure-1PSIDTS=...'
             : providerId === 'chatgpt-web'
-              ? '__Secure-next-auth.session-token=...'
+              ? 'Paste Cookie-Editor JSON or __Secure-next-auth.session-token=...'
               : 'eyJhbGciOi...'
         : isXaiApiKey
           ? 'xai-...'
@@ -267,7 +267,7 @@
       validationNote = res.valid ? '' : res.error || 'Invalid API key'
       if (res.email) {
         validatedEmail = res.email
-        if (providerId === 'gemini-web' && !formName.trim()) {
+        if ((providerId === 'gemini-web' || providerId === 'chatgpt-web') && !formName.trim()) {
           formName = res.email
         }
       }
@@ -296,10 +296,13 @@
    * a sign-out that looks unexplained.
    */
   async function handleBrowserLogin() {
+    const isChatGpt = providerId === 'chatgpt-web'
     browserLogin = 'running'
-    browserLoginNote = 'A browser window is opening — sign in to Google there. It closes by itself.'
+    browserLoginNote = isChatGpt
+      ? 'A browser window is opening — sign in to ChatGPT there. It closes by itself.'
+      : 'A browser window is opening — sign in to Google there. It closes by itself.'
     try {
-      const res = await api.geminiWebBrowserLogin()
+      const res = isChatGpt ? await api.chatGptWebBrowserLogin() : await api.geminiWebBrowserLogin()
       formApiKey = res.cookie
       browserLogin = 'done'
       browserLoginNote = 'Signed in. The cookie is filled in below — save the connection.'
@@ -383,7 +386,10 @@
     chromeImport = 'running'
     chromeImportNote = 'Reading the browser…'
     try {
-      const res = await api.geminiWebImportChrome()
+      const res =
+        providerId === 'chatgpt-web'
+          ? await api.chatGptWebImportChrome()
+          : await api.geminiWebImportChrome()
       formApiKey = res.cookie
       chromeImport = 'done'
       chromeImportNote = res.warning || 'The session is filled in below — save the connection.'
@@ -400,9 +406,10 @@
    * the provider declares a `profile` stand-in and one was typed: in that mode the key
    * lives in the local AWS config and there is nothing to paste.
    */
+  let nameOptional = $derived(isOllamaLocal || providerId === 'gemini-web' || providerId === 'chatgpt-web')
   let saveDisabled = $derived(
     saving ||
-      (!isOllamaLocal && !formName.trim() && providerId !== 'gemini-web') ||
+      (!formName.trim() && !nameOptional) ||
       (!credentialIsOptional && !formApiKey.trim()) ||
       (isCompatible && !formDefaultModel.trim()) ||
       (isAzure && (!azureData.azureEndpoint || !azureData.deployment || !azureData.organization)) ||
@@ -423,7 +430,12 @@
       // Validate before saving so the connection gets a real test status.
       const isValid = await runValidation()
       const resolvedName =
-        formName.trim() || (providerId === 'gemini-web' ? validatedEmail || 'Gemini Web' : '')
+        formName.trim() ||
+        (providerId === 'gemini-web'
+          ? validatedEmail || 'Gemini Web'
+          : providerId === 'chatgpt-web'
+            ? validatedEmail || 'ChatGPT Web'
+            : '')
       await onSubmit({
         provider: providerId,
         authType: connectionAuthType,
@@ -609,14 +621,18 @@
 
             <div>
               <label for="connName" class={labelCls}>
-                Name <span class="text-red-500">*</span>
+                Name {#if !nameOptional}<span class="text-red-500">*</span>{/if}
               </label>
               <input
                 id="connName"
                 type="text"
-                required
+                required={!nameOptional}
                 bind:value={formName}
-                placeholder={isOllamaLocal ? 'Ollama Local' : 'Production Key'}
+                placeholder={isOllamaLocal
+                  ? 'Ollama Local'
+                  : nameOptional
+                    ? 'Auto-filled from account email (optional)'
+                    : 'Production Key'}
                 class={inputCls}
               />
             </div>
@@ -740,7 +756,7 @@
                 Use a direct xAI API key from console.x.ai. This is separate from Grok Build OAuth.
               </p>
             {/if}
-            {#if isCookie && providerAuthHint && providerId !== 'gemini-web'}
+            {#if isCookie && providerAuthHint && providerId !== 'gemini-web' && providerId !== 'chatgpt-web'}
               <p class="text-xs text-text-muted">
                 {providerAuthHint}
                 {#if providerWebsite}
@@ -848,6 +864,87 @@
                   To run the router without renewing anything at all, set
                   <span class="font-mono">GEMINI_WEB_ROTATION=off</span> in the environment.
                 </p>
+              </div>
+            {/if}
+
+            {#if providerId === 'chatgpt-web'}
+              <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
+                <p class="font-semibold text-text-main">Cookie login</p>
+                <p class="mt-1">
+                  Copy the WHOLE cookie header of a signed-in
+                  <span class="font-mono">chatgpt.com</span> tab (DevTools → Application → Cookies)
+                  containing <span class="font-mono">__Secure-next-auth.session-token</span>. You can paste
+                  the whole Cookie-Editor JSON export (or Playwright storage-state JSON) directly; no need
+                  to convert it to a Cookie header.
+                </p>
+                <p class="mt-1">
+                  <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an
+                  Incognito window that you close right after (without signing out), not from a normal tab,
+                  so the browser and the router do not compete over the same session.
+                </p>
+                <p class="mt-1">
+                  <a
+                    href="https://chatgpt.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-primary underline"
+                  >
+                    Open chatgpt.com
+                  </a>
+                </p>
+              </div>
+              <div class="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
+                <p class="text-xs font-semibold text-text-main">
+                  Sign in through a throwaway browser
+                </p>
+                <p class="text-xs text-text-muted mt-1">
+                  The button below opens a browser with a disposable profile, reads the ChatGPT session
+                  cookies out of it once signed in, then closes the browser and deletes the profile.
+                </p>
+                <div class="mt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onclick={handleBrowserLogin}
+                    disabled={browserLogin === 'running'}
+                  >
+                    {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
+                  </Button>
+                </div>
+                {#if browserLoginNote}
+                  <p
+                    class="text-xs mt-2 {browserLogin === 'failed' ? 'text-red-500' : 'text-text-muted'}"
+                  >
+                    {browserLoginNote}
+                  </p>
+                {/if}
+                <p class="text-xs text-text-muted mt-2">
+                  No browser to open? Open an Incognito window instead, sign in, copy the whole cookie header
+                  or Cookie-Editor JSON (containing
+                  <span class="font-mono">__Secure-next-auth.session-token</span>), then close the
+                  Incognito window <span class="font-semibold">without signing out</span>.
+                </p>
+                <p class="text-xs text-text-muted mt-2">
+                  Already signed in a browser? Read the session out of it instead — close the browser first
+                  if you want only the router using the session, or use the throwaway browser above.
+                </p>
+                <div class="mt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onclick={handleChromeImport}
+                    disabled={chromeImport === 'running'}
+                  >
+                    {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
+                  </Button>
+                </div>
+                {#if chromeImportNote}
+                  <p
+                    class="text-xs mt-2 {chromeImport === 'failed' ? 'text-red-500' : 'text-text-muted'}"
+                  >
+                    {chromeImportNote}
+                  </p>
+                {/if}
               </div>
             {/if}
 

@@ -1985,7 +1985,7 @@ var ProviderRegistry = map[string]ProviderMeta{
 		AuthType:     "cookie",
 		Color:        "#10A37F",
 		Icon:         "auto_awesome",
-		AuthHint:     "Paste the chatgpt.com Cookie header containing __Secure-next-auth.session-token (or a bare session token). Image generation uses ChatGPT's picture_v2 flow; Turnstile may require a browser session.",
+		AuthHint:     "Copy the WHOLE cookie header of a signed-in chatgpt.com tab (DevTools → Application → Cookies) containing __Secure-next-auth.session-token, or paste the whole Cookie-Editor JSON export (or Playwright storage-state JSON) directly. Copy from an Incognito window closed right after (without signing out), or use the throwaway browser sign-in.",
 		ServiceKinds: []string{"llm", "image"},
 		Website:      "https://chatgpt.com",
 	},

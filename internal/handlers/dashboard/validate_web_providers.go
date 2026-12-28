@@ -186,11 +186,19 @@ func validateChatGptWeb(ctx context.Context, apiKey string) validateOutcome {
 	}
 	var payload struct {
 		AccessToken string `json:"accessToken"`
+		Email       string `json:"email"`
+		User        struct {
+			Email string `json:"email"`
+		} `json:"user"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.AccessToken) == "" {
 		return validateOutcome{supported: true, message: "ChatGPT session is not signed in"}
 	}
-	return validateOutcome{valid: true, supported: true}
+	email := strings.TrimSpace(payload.User.Email)
+	if email == "" {
+		email = strings.TrimSpace(payload.Email)
+	}
+	return validateOutcome{valid: true, supported: true, email: email}
 }
 
 func validateGeminiWeb(ctx context.Context, apiKey string) validateOutcome {

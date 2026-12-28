@@ -680,7 +680,7 @@ export interface ValidateProviderResult {
   supported: boolean
   valid: boolean
   error?: string
-  /** Signed-in account address when the provider can report it (Gemini Web). */
+  /** Signed-in account address when the provider can report it (Gemini Web, ChatGPT Web). */
   email?: string
 }
 
@@ -1528,6 +1528,8 @@ export const api = {
    */
   geminiWebBrowserLogin: async (): Promise<{ cookie: string }> =>
     request<{ cookie: string }>('/api/providers/gemini-web/browser-login', { method: 'POST' }),
+  chatGptWebBrowserLogin: async (): Promise<{ cookie: string }> =>
+    request<{ cookie: string }>('/api/providers/chatgpt-web/browser-login', { method: 'POST' }),
   /**
    * Open a throwaway browser and sign in to DeepSeek Web, so the credential is
    * captured without a browser that keeps running and rotating the same
@@ -1568,6 +1570,11 @@ export const api = {
    */
   geminiWebImportChrome: async (profile?: string): Promise<{ cookie: string; warning: string }> =>
     request<{ cookie: string; warning: string }>('/api/providers/gemini-web/import-chrome', {
+      method: 'POST',
+      body: JSON.stringify({ profile: profile ?? '' }),
+    }),
+  chatGptWebImportChrome: async (profile?: string): Promise<{ cookie: string; warning: string }> =>
+    request<{ cookie: string; warning: string }>('/api/providers/chatgpt-web/import-chrome', {
       method: 'POST',
       body: JSON.stringify({ profile: profile ?? '' }),
     }),

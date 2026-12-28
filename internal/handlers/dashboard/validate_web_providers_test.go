@@ -396,6 +396,72 @@ func TestValidateGeminiWebReportsACookieWithoutTheSessionTimestamp(t *testing.T)
 	}
 }
 
+func TestValidateChatGptWebAcceptsCookieEditorJSONAndReturnsAccountEmail(t *testing.T) {
+	calls := withProbeStub(t, func(_ int, p capturedProbe) (int, []byte, error) {
+		if !strings.HasSuffix(p.url, "/api/auth/session") {
+			t.Errorf("probe url = %q, want /api/auth/session", p.url)
+		}
+		gotCookie := p.headers.Get("Cookie")
+		if !strings.Contains(gotCookie, "__Secure-next-auth.session-token=sess-1") {
+			t.Errorf("probe cookie = %q, want expanded session cookie", gotCookie)
+		}
+		if strings.ContainsAny(gotCookie, "\r\n") {
+			t.Errorf("probe cookie carries newlines: %q", gotCookie)
+		}
+		return http.StatusOK, []byte(`{"user":{"email":"user@example.com"},"accessToken":"tok-1"}`), nil
+	})
+
+	cookieJSON := `[
+		{"domain":"chatgpt.com","name":"__Secure-next-auth.session-token","value":"sess-1"},
+		{"domain":".chatgpt.com","name":"oai-did","value":"did-1"}
+	]`
+	rec, out := postValidate(t, `{"provider":"chatgpt-web","apiKey":`+quoteJSON(cookieJSON)+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if out["valid"] != true {
+		t.Errorf("valid = %v, want true (error: %v)", out["valid"], out["error"])
+	}
+	if out["email"] != "user@example.com" {
+		t.Errorf("email = %v, want user@example.com", out["email"])
+	}
+	if len(*calls) != 1 {
+		t.Errorf("probes = %d, want 1", len(*calls))
+	}
+}
+
+func TestValidateChatGptWebRejectsMissingOrUnsignedSession(t *testing.T) {
+	t.Run("missing cookie", func(t *testing.T) {
+		calls := withProbeStub(t, func(_ int, _ capturedProbe) (int, []byte, error) {
+			t.Fatal("empty cookie must not reach upstream")
+			return 0, nil, nil
+		})
+		rec, out := postValidate(t, `{"provider":"chatgpt-web","apiKey":"  "}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if out["valid"] != false {
+			t.Errorf("valid = %v, want false", out["valid"])
+		}
+		if len(*calls) != 0 {
+			t.Errorf("probes = %d, want 0", len(*calls))
+		}
+	})
+
+	t.Run("session without access token", func(t *testing.T) {
+		withProbeStub(t, func(_ int, _ capturedProbe) (int, []byte, error) {
+			return http.StatusOK, []byte(`{}`), nil
+		})
+		rec, out := postValidate(t, `{"provider":"chatgpt-web","apiKey":"__Secure-next-auth.session-token=stale"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if out["valid"] != false {
+			t.Errorf("valid = %v, want false", out["valid"])
+		}
+	})
+}
+
 // quoteJSON renders a Go string as a JSON string literal, for the raw request
 // bodies these tests post.
 func quoteJSON(s string) string {
