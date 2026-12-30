@@ -36,6 +36,13 @@ const vercelRelayCode = `
 export const config = { runtime: "edge" };
 
 export default async function handler(req) {
+  const expected = process.env.RELAY_AUTH_TOKEN;
+  if (expected && req.headers.get("x-relay-auth") !== expected) {
+    return new Response(JSON.stringify({ error: "Unauthorized relay request" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }
   const target = req.headers.get("x-relay-target");
   const relayPath = req.headers.get("x-relay-path") || "/";
   if (!target) {
@@ -53,6 +60,7 @@ export default async function handler(req) {
   for (const [k, v] of req.headers.entries()) rawHeaders[k] = v;
   delete rawHeaders["x-relay-target"];
   delete rawHeaders["x-relay-path"];
+  delete rawHeaders["x-relay-auth"];
   delete rawHeaders["host"];
   const headers = rawHeaders;
 
@@ -74,6 +82,13 @@ export default async function handler(req) {
 const cloudflareRelayCode = `
 export default {
   async fetch(request, env, ctx) {
+    const expected = env && env.RELAY_AUTH_TOKEN;
+    if (expected && request.headers.get("x-relay-auth") !== expected) {
+      return new Response(JSON.stringify({ error: "Unauthorized relay request" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }
     const target = request.headers.get("x-relay-target");
     const relayPath = request.headers.get("x-relay-path") || "/";
 
@@ -97,6 +112,7 @@ export default {
 
     newRequestInit.headers.delete("x-relay-target");
     newRequestInit.headers.delete("x-relay-path");
+    newRequestInit.headers.delete("x-relay-auth");
     newRequestInit.headers.delete("host");
 
     try {
@@ -117,6 +133,13 @@ export default {
 
 // Relay worker source code deployed to Deno.
 const denoRelayCode = `Deno.serve(async (request) => {
+  const expected = Deno.env.get("RELAY_AUTH_TOKEN");
+  if (expected && request.headers.get("x-relay-auth") !== expected) {
+    return new Response(JSON.stringify({ error: "Unauthorized relay request" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }
   const target = request.headers.get("x-relay-target");
   const relayPath = request.headers.get("x-relay-path") || "/";
 
@@ -131,6 +154,7 @@ const denoRelayCode = `Deno.serve(async (request) => {
   const newHeaders = new Headers(request.headers);
   newHeaders.delete("x-relay-target");
   newHeaders.delete("x-relay-path");
+  newHeaders.delete("x-relay-auth");
   newHeaders.delete("host");
 
   const init = {

@@ -179,6 +179,30 @@ func TestReorderProviderConnections_LeavesOtherProvidersAlone(t *testing.T) {
 	}
 }
 
+func TestNormalizeProviderConnectionPriorities_RepairsDuplicates(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+	repo := NewRepo(database)
+	seedOrderedConnections(t, repo, "agnes", []string{"a", "b", "c"}, map[string]*int{
+		"a": lo.ToPtr(1),
+		"b": lo.ToPtr(1),
+		"c": lo.ToPtr(1),
+	})
+
+	if err := repo.NormalizeProviderConnectionPriorities("agnes"); err != nil {
+		t.Fatalf("NormalizeProviderConnectionPriorities() error = %v", err)
+	}
+	order, priorities := rankedPool(t, repo, "agnes")
+	if len(order) != 3 {
+		t.Fatalf("pool size = %d, want 3", len(order))
+	}
+	for _, id := range order {
+		if priorities[id] < 1 || priorities[id] > 3 {
+			t.Errorf("connection %s priority = %d, want 1..3", id, priorities[id])
+		}
+	}
+}
+
 func TestUpdateProviderConnection_PreservesNullPriority(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()

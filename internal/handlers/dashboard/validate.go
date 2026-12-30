@@ -819,7 +819,10 @@ const (
 var grokWebStatsigID = base64.StdEncoding.EncodeToString([]byte("e:TypeError: Cannot read properties of null (reading 'children')"))
 
 func validateGrokWeb(ctx context.Context, apiKey string) validateOutcome {
-	token := strings.TrimPrefix(strings.TrimSpace(apiKey), "sso=")
+	cookie := executor.GrokWebCookieHeader(apiKey)
+	if cookie == "" {
+		return validateOutcome{supported: true, message: "Invalid SSO cookie — re-paste from grok.com DevTools → Cookies → sso"}
+	}
 
 	traceID := validateRandomHex(16)
 	spanID := validateRandomHex(8)
@@ -853,7 +856,7 @@ func validateGrokWeb(ctx context.Context, apiKey string) validateOutcome {
 		"Accept-Language":    "en-US,en;q=0.9",
 		"Cache-Control":      "no-cache",
 		"Content-Type":       "application/json",
-		"Cookie":             "sso=" + token,
+		"Cookie":             cookie,
 		"Origin":             "https://grok.com",
 		"Pragma":             "no-cache",
 		"Referer":            "https://grok.com/",
@@ -887,7 +890,10 @@ const (
 )
 
 func validatePerplexityWeb(ctx context.Context, apiKey string) validateOutcome {
-	sessionToken := strings.TrimPrefix(strings.TrimSpace(apiKey), perplexityWebCookie+"=")
+	cookie := executor.PerplexityWebCookieHeader(apiKey)
+	if cookie == "" {
+		return validateOutcome{supported: true, message: "Invalid session cookie — re-paste __Secure-next-auth.session-token from perplexity.ai"}
+	}
 	tz := time.Now().Location().String()
 	payload, _ := json.Marshal(map[string]any{
 		"query_str": "ping",
@@ -917,7 +923,7 @@ func validatePerplexityWeb(ctx context.Context, apiKey string) validateOutcome {
 		"User-Agent":       grokWebUA,
 		"X-App-ApiClient":  "default",
 		"X-App-ApiVersion": "2.18",
-		"Cookie":           perplexityWebCookie + "=" + sessionToken,
+		"Cookie":           cookie,
 	}
 	status, _, err := validateProbeDo(ctx, http.MethodPost, perplexityWebProbeURL, headers, payload)
 	if err != nil {

@@ -65,16 +65,17 @@ var ProviderRegistry = map[string]ProviderMeta{
 		ID:    "agnes",
 		Name:  "Agnes AI",
 		Alias: "agnes",
-		// Upstream (open-sse/providers/registry/agnes.js): an API-key lane in the
-		// apikey category, priority 61, and `passthroughModels` because the catalogue
-		// is dynamic upstream — the pinned ids are known-good, the rest ride through.
-		Category:          CategoryAPIKey,
+		// Agnes AI free tier is listed under the free-tier category here (operator
+		// decision): an API-key lane at priority 61, and `passthroughModels`
+		// because the catalogue is dynamic upstream — the pinned ids are
+		// known-good, the rest ride through.
+		Category:          CategoryFreeTier,
 		AuthType:          "apikey",
 		Priority:          61,
 		Color:             "#F97316",
 		Icon:              "auto_awesome",
 		PassthroughModels: true,
-		ServiceKinds:      []string{"llm", "video"},
+		ServiceKinds:      []string{"llm", "image", "video"},
 		Website:           "https://agnes-ai.com/",
 		Notice: &Notice{
 			Text:      "Agnes AI free tier: multimodal (text/image/video), OpenAI-compatible, no credit card. Free plan: 20 RPM text (30 RPM with token plan). Key from platform.agnes-ai.com.",
@@ -1925,7 +1926,7 @@ var ProviderRegistry = map[string]ProviderMeta{
 		AuthType:     "cookie",
 		Color:        "#1DA1F2",
 		Icon:         "auto_awesome",
-		AuthHint:     "Paste your sso= cookie value from grok.com",
+		AuthHint:     "Paste your sso= cookie value from grok.com, or the whole Cookie-Editor JSON export. The form can read the session from a browser you are already signed in to, or open a throwaway browser for you to sign in to.",
 		ServiceKinds: []string{"llm", "image", "video"},
 		Website:      "https://grok.com",
 	},

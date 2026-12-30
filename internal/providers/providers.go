@@ -418,6 +418,7 @@ var KnownProviders = map[string]ProviderConfig{
 	},
 	"agnes": {
 		BaseURL:    "https://apihub.agnes-ai.com/v1/chat/completions",
+		ImageURL:   "https://apihub.agnes-ai.com/v1/images/generations",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},

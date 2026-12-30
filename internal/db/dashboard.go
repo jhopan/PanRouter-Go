@@ -165,6 +165,54 @@ func (r *Repo) ReorderProviderConnections(provider, id string, direction int) er
 	return nil
 }
 
+// NormalizeProviderConnectionPriorities renumbers a provider's pool to a
+// contiguous 1..N sequence, preserving the current priority order. It repairs
+// duplicate or gapped ranks left by older bulk adds without moving rows.
+func (r *Repo) NormalizeProviderConnectionPriorities(provider string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("normalize priorities %s: begin transaction: %w", provider, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(
+		`SELECT id FROM providerConnections WHERE provider = ?
+		 ORDER BY CASE WHEN priority IS NULL THEN 999999 ELSE priority END ASC, updatedAt DESC, id ASC`,
+		provider,
+	)
+	if err != nil {
+		return fmt.Errorf("normalize priorities %s: read pool: %w", provider, err)
+	}
+	var order []string
+	for rows.Next() {
+		var rowID string
+		if scanErr := rows.Scan(&rowID); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("normalize priorities %s: scan pool: %w", provider, scanErr)
+		}
+		order = append(order, rowID)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("normalize priorities %s: read pool: %w", provider, err)
+	}
+	_ = rows.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i, rowID := range order {
+		if _, err = tx.Exec(
+			`UPDATE providerConnections SET priority = ?, updatedAt = ? WHERE id = ?`,
+			i+1, now, rowID,
+		); err != nil {
+			return fmt.Errorf("normalize priorities %s: write rank %d: %w", provider, i+1, err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("normalize priorities %s: commit: %w", provider, err)
+	}
+	return nil
+}
+
 // CreateCombo inserts a new combo routing configuration.
 func (r *Repo) CreateCombo(id, name, kind, modelsJSON, strategy string) error {
 	now := time.Now().UTC().Format(time.RFC3339)

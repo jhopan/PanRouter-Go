@@ -119,12 +119,81 @@ func grokExtractCookieValue(raw, cookieName string) string {
 	return trimmed
 }
 
+// GrokWebCookieHeader renders a pasted grok.com credential as a Cookie header.
+// Exported so the dashboard probe reads the credential the way the executor
+// does, including a Cookie-Editor JSON export.
+func GrokWebCookieHeader(apiKey string) string {
+	return grokBuildCookieHeader(apiKey)
+}
+
+// expandWebCookieJSON reads a Cookie-Editor array export or a Playwright
+// storage-state `{cookies:[...]}` into a cookie header string. Returns ok=false
+// for JSON that is not one of those shapes.
+func expandWebCookieJSON(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	type entry struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}
+	join := func(entries []entry) string {
+		parts := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.Name != "" {
+				parts = append(parts, e.Name+"="+e.Value)
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []entry
+		if err := json.Unmarshal([]byte(trimmed), &entries); err != nil || len(entries) == 0 {
+			return "", false
+		}
+		joined := join(entries)
+		return joined, joined != ""
+	}
+	var state struct {
+		Cookies []entry `json:"cookies"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &state); err != nil || len(state.Cookies) == 0 {
+		return "", false
+	}
+	joined := join(state.Cookies)
+	return joined, joined != ""
+}
+
+// grokCookiePairValue reads one cookie from a rendered header by exact pair
+// name, never treating a bare blob as the value.
+func grokCookiePairValue(raw, name string) string {
+	for _, part := range strings.Split(raw, ";") {
+		part = strings.TrimSpace(part)
+		if value, ok := strings.CutPrefix(part, name+"="); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 // grokBuildCookieHeader builds the Cookie header for grok.com from whatever
 // the user pasted. Always emits sso=<value>; the paired sso-rw write cookie
 // and the Cloudflare cookies are forwarded when present, because Grok's
 // anti-bot rejects a sso without sso-rw and Cloudflare reads cf_clearance.
 func grokBuildCookieHeader(raw string) string {
-	sso := grokExtractCookieValue(raw, "sso")
+	raw = grokStripCookieInputPrefix(raw)
+	isJSON := strings.HasPrefix(strings.TrimSpace(raw), "[") || strings.HasPrefix(strings.TrimSpace(raw), "{")
+	if isJSON {
+		expanded, ok := expandWebCookieJSON(raw)
+		if !ok {
+			return ""
+		}
+		raw = expanded
+	}
+	var sso string
+	if isJSON {
+		sso = grokCookiePairValue(raw, "sso")
+	} else {
+		sso = grokExtractCookieValue(raw, "sso")
+	}
 	if sso == "" {
 		return ""
 	}

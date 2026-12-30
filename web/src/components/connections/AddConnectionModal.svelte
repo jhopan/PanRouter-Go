@@ -17,6 +17,8 @@
     isAnthropic?: boolean
     /** Names of already saved connections, so bulk auto-naming never collides. */
     existingNames?: string[]
+    /** Priorities of already saved connections, so bulk rows continue the order. */
+    existingPriorities?: number[]
     proxyPools?: ProxyPool[]
     /** Save error reported by the parent. */
     error?: string
@@ -32,6 +34,7 @@
     isCompatible = false,
     isAnthropic = false,
     existingNames = [],
+    existingPriorities = [],
     proxyPools = [],
     error = '',
     onClose,
@@ -94,7 +97,7 @@
         ? 'the userToken from chat.deepseek.com localStorage'
       : isCookie
         ? providerId === 'grok-web'
-          ? 'sso=xxxxx... or just the raw value'
+          ? 'Paste Cookie-Editor JSON or sso=...'
           : providerId === 'gemini-web'
             ? 'Paste Cookie-Editor JSON or __Secure-1PSID=...; __Secure-1PSIDTS=...'
             : providerId === 'chatgpt-web'
@@ -146,6 +149,8 @@
   /** The throwaway-browser sign-in is running, or its outcome. */
   let browserLogin = $state<'running' | 'done' | 'failed' | null>(null)
   let browserLoginNote = $state('')
+  /** Whether this machine has a browser the throwaway-browser flows can drive. */
+  let browserAvailable = $state(true)
   /** The session read out of a browser that was already signed in. */
   let chromeImport = $state<'running' | 'done' | 'failed' | null>(null)
   let chromeImportNote = $state('')
@@ -167,6 +172,12 @@
   $effect(() => {
     if (isOpen) {
       resetForm()
+      void api
+        .browserStatus()
+        .then((res) => {
+          browserAvailable = res.available
+        })
+        .catch(() => {})
     }
   })
 
@@ -297,12 +308,19 @@
    */
   async function handleBrowserLogin() {
     const isChatGpt = providerId === 'chatgpt-web'
+    const isGrok = providerId === 'grok-web'
     browserLogin = 'running'
-    browserLoginNote = isChatGpt
-      ? 'A browser window is opening — sign in to ChatGPT there. It closes by itself.'
-      : 'A browser window is opening — sign in to Google there. It closes by itself.'
+    browserLoginNote = isGrok
+      ? 'A browser window is opening — sign in to Grok there. It closes by itself.'
+      : isChatGpt
+        ? 'A browser window is opening — sign in to ChatGPT there. It closes by itself.'
+        : 'A browser window is opening — sign in to Google there. It closes by itself.'
     try {
-      const res = isChatGpt ? await api.chatGptWebBrowserLogin() : await api.geminiWebBrowserLogin()
+      const res = isGrok
+        ? await api.grokWebBrowserLogin()
+        : isChatGpt
+          ? await api.chatGptWebBrowserLogin()
+          : await api.geminiWebBrowserLogin()
       formApiKey = res.cookie
       browserLogin = 'done'
       browserLoginNote = 'Signed in. The cookie is filled in below — save the connection.'
@@ -387,9 +405,11 @@
     chromeImportNote = 'Reading the browser…'
     try {
       const res =
-        providerId === 'chatgpt-web'
-          ? await api.chatGptWebImportChrome()
-          : await api.geminiWebImportChrome()
+        providerId === 'grok-web'
+          ? await api.grokWebImportChrome()
+          : providerId === 'chatgpt-web'
+            ? await api.chatGptWebImportChrome()
+            : await api.geminiWebImportChrome()
       formApiKey = res.cookie
       chromeImport = 'done'
       chromeImportNote = res.warning || 'The session is filled in below — save the connection.'
@@ -406,7 +426,9 @@
    * the provider declares a `profile` stand-in and one was typed: in that mode the key
    * lives in the local AWS config and there is nothing to paste.
    */
-  let nameOptional = $derived(isOllamaLocal || providerId === 'gemini-web' || providerId === 'chatgpt-web')
+  let nameOptional = $derived(
+    isOllamaLocal || providerId === 'gemini-web' || providerId === 'chatgpt-web' || providerId === 'grok-web'
+  )
   let saveDisabled = $derived(
     saving ||
       (!formName.trim() && !nameOptional) ||
@@ -435,7 +457,9 @@
           ? validatedEmail || 'Gemini Web'
           : providerId === 'chatgpt-web'
             ? validatedEmail || 'ChatGPT Web'
-            : '')
+            : providerId === 'grok-web'
+              ? 'Grok Web'
+              : '')
       await onSubmit({
         provider: providerId,
         authType: connectionAuthType,
@@ -459,6 +483,11 @@
     bulkResult = null
     let success = 0
     let failed = 0
+    const maxExistingPriority = existingPriorities.reduce(
+      (max, p) => (typeof p === 'number' && Number.isFinite(p) && p > max ? p : max),
+      0
+    )
+    let nextPriority = maxExistingPriority + 1
     for (const entry of plan) {
       try {
         // Validate each key so bulk-added connections get a real status too.
@@ -472,7 +501,7 @@
           authType: connectionAuthType,
           name: entry.name,
           apiKey: entry.apiKey,
-          priority: 1,
+          priority: nextPriority++,
           testStatus: res.supported && res.valid ? 'active' : 'unknown',
           ...(entry.providerSpecificData ? { providerSpecificData: entry.providerSpecificData } : {}),
         })
@@ -483,7 +512,10 @@
     }
     saving = false
     bulkResult = { success, failed }
-    if (success > 0) onBulkDone?.()
+    if (success > 0) {
+      await api.normalizeProviderPriorities(providerId).catch(() => {})
+      onBulkDone?.()
+    }
   }
 </script>
 
@@ -756,7 +788,7 @@
                 Use a direct xAI API key from console.x.ai. This is separate from Grok Build OAuth.
               </p>
             {/if}
-            {#if isCookie && providerAuthHint && providerId !== 'gemini-web' && providerId !== 'chatgpt-web'}
+            {#if isCookie && providerAuthHint && providerId !== 'gemini-web' && providerId !== 'chatgpt-web' && providerId !== 'grok-web'}
               <p class="text-xs text-text-muted">
                 {providerAuthHint}
                 {#if providerWebsite}
@@ -768,6 +800,12 @@
               </p>
             {/if}
 
+            {#if isCookie && !browserAvailable}
+              <p class="text-xs text-amber-500">
+                No Chrome, Chromium, Brave or Edge was found on this machine — browser sign-in and browser
+                import are disabled. Paste the Cookie-Editor JSON export instead.
+              </p>
+            {/if}
             {#if providerId === 'gemini-web'}
               <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
                 <p class="font-semibold text-text-main">Cookie login (optional)</p>
@@ -820,7 +858,7 @@
                     type="button"
                     variant="secondary"
                     onclick={handleBrowserLogin}
-                    disabled={browserLogin === 'running'}
+                    disabled={browserLogin === 'running' || !browserAvailable}
                   >
                     {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
                   </Button>
@@ -848,7 +886,7 @@
                     type="button"
                     variant="secondary"
                     onclick={handleChromeImport}
-                    disabled={chromeImport === 'running'}
+                    disabled={chromeImport === 'running' || !browserAvailable}
                   >
                     {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
                   </Button>
@@ -906,7 +944,7 @@
                     type="button"
                     variant="secondary"
                     onclick={handleBrowserLogin}
-                    disabled={browserLogin === 'running'}
+                    disabled={browserLogin === 'running' || !browserAvailable}
                   >
                     {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
                   </Button>
@@ -933,7 +971,83 @@
                     type="button"
                     variant="secondary"
                     onclick={handleChromeImport}
-                    disabled={chromeImport === 'running'}
+                    disabled={chromeImport === 'running' || !browserAvailable}
+                  >
+                    {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
+                  </Button>
+                </div>
+                {#if chromeImportNote}
+                  <p
+                    class="text-xs mt-2 {chromeImport === 'failed' ? 'text-red-500' : 'text-text-muted'}"
+                  >
+                    {chromeImportNote}
+                  </p>
+                {/if}
+              </div>
+            {/if}
+
+            {#if providerId === 'grok-web'}
+              <div class="rounded-[10px] border border-border bg-surface-2 p-3 text-xs text-text-muted">
+                <p class="font-semibold text-text-main">Cookie login</p>
+                <p class="mt-1">
+                  Copy the WHOLE cookie header of a signed-in
+                  <span class="font-mono">grok.com</span> tab (DevTools → Application → Cookies)
+                  containing <span class="font-mono">sso</span> (and <span class="font-mono">sso-rw</span>
+                  / <span class="font-mono">cf_clearance</span> when present). You can paste the whole
+                  Cookie-Editor JSON export (or Playwright storage-state JSON) directly; no need to
+                  convert it to a Cookie header.
+                </p>
+                <p class="mt-1">
+                  <span class="font-semibold text-text-main">IMPORTANT:</span> copy the cookies from an
+                  Incognito window that you close right after (without signing out), not from a normal tab,
+                  so the browser and the router do not compete over the same session.
+                </p>
+                <p class="mt-1">
+                  <a
+                    href="https://grok.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-primary underline"
+                  >
+                    Open grok.com
+                  </a>
+                </p>
+              </div>
+              <div class="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
+                <p class="text-xs font-semibold text-text-main">
+                  Sign in through a throwaway browser
+                </p>
+                <p class="text-xs text-text-muted mt-1">
+                  The button below opens a browser with a disposable profile, reads the grok.com session
+                  cookies out of it once signed in, then closes the browser and deletes the profile.
+                </p>
+                <div class="mt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onclick={handleBrowserLogin}
+                    disabled={browserLogin === 'running' || !browserAvailable}
+                  >
+                    {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
+                  </Button>
+                </div>
+                {#if browserLoginNote}
+                  <p
+                    class="text-xs mt-2 {browserLogin === 'failed' ? 'text-red-500' : 'text-text-muted'}"
+                  >
+                    {browserLoginNote}
+                  </p>
+                {/if}
+                <p class="text-xs text-text-muted mt-2">
+                  Already signed in a browser? Read the session out of it instead — close the browser first
+                  if you want only the router using the session, or use the throwaway browser above.
+                </p>
+                <div class="mt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onclick={handleChromeImport}
+                    disabled={chromeImport === 'running' || !browserAvailable}
                   >
                     {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
                   </Button>
@@ -972,7 +1086,7 @@
                     type="button"
                     variant="secondary"
                     onclick={handleDeepSeekBrowserLogin}
-                    disabled={browserLogin === 'running'}
+                    disabled={browserLogin === 'running' || !browserAvailable}
                   >
                     {browserLogin === 'running' ? 'Waiting for the sign-in...' : 'Open a throwaway browser'}
                   </Button>
@@ -1001,7 +1115,7 @@
                     type="button"
                     variant="secondary"
                     onclick={handleDeepSeekChromeImport}
-                    disabled={chromeImport === 'running'}
+                    disabled={chromeImport === 'running' || !browserAvailable}
                   >
                     {chromeImport === 'running' ? 'Reading the browser...' : 'Read it from an open browser'}
                   </Button>

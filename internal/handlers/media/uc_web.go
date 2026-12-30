@@ -150,7 +150,49 @@ func ucFail(status int, format string, args ...any) *ucMediaError {
 // ucCookieJar is a parsed Cookie header.
 type ucCookieJar map[string]string
 
+// ucExpandCookieJSON turns a Cookie-Editor array export or Playwright
+// storage-state `{cookies:[...]}` into a Cookie header string; anything else
+// passes through unchanged.
+func ucExpandCookieJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, "{") {
+		return raw
+	}
+	type entry struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}
+	join := func(entries []entry) string {
+		parts := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.Name != "" {
+				parts = append(parts, e.Name+"="+e.Value)
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []entry
+		if json.Unmarshal([]byte(trimmed), &entries) == nil && len(entries) > 0 {
+			if joined := join(entries); joined != "" {
+				return joined
+			}
+		}
+		return raw
+	}
+	var state struct {
+		Cookies []entry `json:"cookies"`
+	}
+	if json.Unmarshal([]byte(trimmed), &state) == nil && len(state.Cookies) > 0 {
+		if joined := join(state.Cookies); joined != "" {
+			return joined
+		}
+	}
+	return raw
+}
+
 func parseUcCookieJar(header string) ucCookieJar {
+	header = ucExpandCookieJSON(header)
 	jar := ucCookieJar{}
 	for _, part := range strings.Split(header, ";") {
 		eq := strings.IndexByte(part, '=')

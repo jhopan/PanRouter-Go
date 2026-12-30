@@ -46,6 +46,7 @@
   // past the loading state. tsc does not typecheck .svelte files and the svelte
   // compiler does not scope-check templates, so nothing in CI noticed.
   let selectedTool = $state<ToolItem | null>(null)
+  let guideModel = $state('')
 
   // Claude Code specific settings
   let autoCompactWindow = $state<'default' | '100k' | '150k' | '180k'>('default')
@@ -85,6 +86,20 @@
     }
   }
 
+  interface GuideStep {
+    step: number
+    title: string
+    desc?: string
+    value?: string
+    copyable?: boolean
+    type?: 'apiKeySelector' | 'modelSelector'
+  }
+
+  interface ToolNote {
+    type: 'info' | 'warning' | 'error'
+    text: string
+  }
+
   interface ToolItem {
     id: string
     name: string
@@ -96,7 +111,19 @@
     configType: 'env' | 'settings' | 'guide' | 'mitm'
     envVars?: Record<string, string>
     instructions?: string[]
+    notes?: ToolNote[]
+    guideSteps?: GuideStep[]
+    codeBlock?: { language: string; code: string }
+    docsUrl?: string
     defaultKey?: string
+  }
+
+  function replaceGuideVars(text: string): string {
+    const base = localOrigin.endsWith('/v1') ? localOrigin : `${localOrigin}/v1`
+    return text
+      .replace(/\{\{baseUrl\}\}/g, base)
+      .replace(/\{\{apiKey\}\}/g, snippetApiKey)
+      .replace(/\{\{model\}\}/g, guideModel.trim() || 'provider/model-id')
   }
 
   let toolsCatalog: ToolItem[] = $derived.by(() => [
@@ -144,17 +171,23 @@
     },
     {
       id: 'cursor',
-      name: 'Cursor IDE',
+      name: 'Cursor',
       category: 'ide',
       image: '/providers/cursor.png',
-      description: 'AI-first code editor with OpenAI/Anthropic model support',
+      description: 'Cursor AI Code Editor',
       color: '#3B82F6',
-      configType: 'settings',
-      instructions: [
-        'Open Cursor Settings > Models.',
-        `Under OpenAI API Key: enter your panrouter-go API Key.`,
-        `Click Override OpenAI Base URL and enter: ${localOrigin}/v1`,
-        'Enable your favorite models in the Cursor model list.',
+      configType: 'guide',
+      notes: [
+        { type: 'warning', text: 'Requires a Cursor Pro account to use this feature.' },
+        { type: 'warning', text: 'Cursor routes requests through its own server, so a local endpoint is not supported. Enable Tunnel or a Cloud endpoint in Settings first.' },
+      ],
+      guideSteps: [
+        { step: 1, title: 'Open Settings', desc: 'Go to Settings → Models' },
+        { step: 2, title: 'Enable OpenAI API', desc: 'Enable the "OpenAI API key" option' },
+        { step: 3, title: 'Base URL', value: '{{baseUrl}}', copyable: true },
+        { step: 4, title: 'API Key', type: 'apiKeySelector' },
+        { step: 5, title: 'Add Custom Model', desc: 'Click "View All Model" → "Add Custom Model"' },
+        { step: 6, title: 'Select Model', type: 'modelSelector' },
       ],
     },
     {
@@ -222,12 +255,13 @@
       name: 'GitHub Copilot',
       category: 'ide',
       image: '/providers/copilot.png',
-      description: 'GitHub Copilot completions and chat forwarding',
-      color: '#6366F1',
+      description: 'GitHub Copilot in VS Code via extension',
+      color: '#1F6FEB',
       configType: 'guide',
-      instructions: [
-        'Configurable via VS Code HTTP proxy settings.',
-        `Set "http.proxy": "${localOrigin}" in VS Code settings.json.`,
+      guideSteps: [
+        { step: 1, title: 'Install Extension', desc: "In VS Code, open Extensions (Ctrl+Shift+X or Cmd+Shift+X), search for 'PanRouter for Github Copilot' and click Install." },
+        { step: 2, title: 'Configure Server', desc: "Press Cmd+Shift+P (or Ctrl+Shift+P), run 'PanRouter: Configure Server', then enter your Server URL and API Key:", value: '{{baseUrl}}', copyable: true },
+        { step: 3, title: 'Select Model in Copilot Chat', desc: "Open Copilot Chat, click the model picker at the bottom → 'Manage Models...' → check the PanRouter models to use." },
       ],
     },
     {
@@ -252,17 +286,26 @@
       name: 'Devin CLI',
       category: 'cli',
       image: '/providers/devin-cli.png',
-      description: 'Devin autonomous software engineer terminal CLI',
-      color: '#14B8A6',
-      configType: 'env',
-      envVars: {
-        DEVIN_BASE_URL: `${localOrigin}/v1`,
-        DEVIN_API_KEY: 'sk-panrouter-local-token',
-      },
-      instructions: [
-        `export DEVIN_BASE_URL="${localOrigin}/v1"`,
-        `export DEVIN_API_KEY="<your-api-key>"`,
+      description: 'Cognition Devin CLI — local binary called by the Devin CLI provider via ACP/stdio',
+      color: '#6366F1',
+      configType: 'guide',
+      notes: [
+        { type: 'info', text: 'This is a local dependency, not a routed CLI. The Devin CLI provider spawns `devin acp --agent-type summarizer` and relays its output.' },
+        { type: 'warning', text: 'Install the Devin CLI and run `devin auth login` — without it, the provider returns a spawn error on first request.' },
       ],
+      guideSteps: [
+        { step: 1, title: 'Install Devin CLI', desc: 'Install via the official installer at cli.devin.ai.' },
+        { step: 2, title: 'Authenticate', desc: 'Log in once so the binary stores its own credentials.' },
+        { step: 3, title: 'Use the provider', desc: 'Pick any Devin CLI model under the Providers tab — no API key field needed.' },
+      ],
+      codeBlock: {
+        language: 'bash',
+        code: `# Install Devin CLI (see https://cli.devin.ai for options)
+devin auth login
+
+# Verify detection (optional)
+devin --version`,
+      },
     },
     {
       id: 'hermes',
@@ -348,31 +391,44 @@
     },
     {
       id: 'roo',
-      name: 'Roo Code',
+      name: 'Roo',
       category: 'ide',
       image: '/providers/roo.png',
-      description: 'Roo Code VS Code AI assistant',
-      color: '#38BDF8',
-      configType: 'settings',
-      instructions: [
-        'In Roo Code provider settings, select OpenAI Compatible.',
-        `Base URL: ${localOrigin}/v1`,
-        'API Key: enter your panrouter-go key.',
+      description: 'Roo AI Assistant',
+      color: '#FF6B6B',
+      configType: 'guide',
+      guideSteps: [
+        { step: 1, title: 'Open Settings', desc: 'Go to the Roo Settings panel' },
+        { step: 2, title: 'Select Provider', desc: 'Choose API Provider → Ollama' },
+        { step: 3, title: 'Base URL', value: '{{baseUrl}}', copyable: true },
+        { step: 4, title: 'API Key', type: 'apiKeySelector' },
+        { step: 5, title: 'Select Model', type: 'modelSelector' },
       ],
     },
     {
       id: 'continue',
-      name: 'Continue.dev',
+      name: 'Continue',
       category: 'ide',
       image: '/providers/continue.png',
-      description: 'Open-source autopilot extension for VS Code & JetBrains',
-      color: '#F43F5E',
-      configType: 'settings',
-      instructions: [
-        'In ~/.continue/config.json, configure models with:',
-        `"apiBase": "${localOrigin}/v1"`,
-        '"apiKey": "<your-api-key>"',
+      description: 'Continue AI Assistant',
+      color: '#7C3AED',
+      configType: 'guide',
+      guideSteps: [
+        { step: 1, title: 'Open Config', desc: 'Open the Continue configuration file' },
+        { step: 2, title: 'API Key', type: 'apiKeySelector' },
+        { step: 3, title: 'Select Model', type: 'modelSelector' },
+        { step: 4, title: 'Add Model Config', desc: 'Add the following configuration to your models array:' },
       ],
+      codeBlock: {
+        language: 'json',
+        code: `{
+  "apiBase": "{{baseUrl}}",
+  "title": "{{model}}",
+  "model": "{{model}}",
+  "provider": "openai",
+  "apiKey": "{{apiKey}}"
+}`,
+      },
     },
     {
       id: 'amp',
@@ -380,13 +436,28 @@
       category: 'cli',
       image: '/providers/amp.png',
       color: '#F97316',
-      description: 'Sourcegraph Amp coding assistant CLI with panrouter-go model aliases',
+      description: 'Sourcegraph Amp coding assistant CLI',
       configType: 'guide',
-      instructions: [
-        `export OPENAI_BASE_URL="${localOrigin}/v1"`,
-        `export OPENAI_API_KEY="<your-api-key>"`,
-        `amp --model "gemini-2.5-pro"`,
+      notes: [
+        { type: 'info', text: 'Use PanRouter model aliases to keep Amp shorthand mappings stable across provider updates.' },
+        { type: 'warning', text: 'Suggested shorthand examples: g25p → gemini/gemini-2.5-pro, g25f → gemini/gemini-2.5-flash, cs45 → cc/claude-sonnet-4-5-20250929.' },
       ],
+      guideSteps: [
+        { step: 1, title: 'Install Amp', desc: 'Install the Amp CLI using the package manager supported by your environment.' },
+        { step: 2, title: 'API Key', type: 'apiKeySelector' },
+        { step: 3, title: 'Base URL', value: '{{baseUrl}}', copyable: true },
+        { step: 4, title: 'Select Model', type: 'modelSelector' },
+        { step: 5, title: 'Add Shorthands', desc: 'Map Amp shorthand names such as g25p or cs45 to PanRouter aliases in your local config.' },
+      ],
+      codeBlock: {
+        language: 'bash',
+        code: `export OPENAI_API_KEY="{{apiKey}}"
+export OPENAI_BASE_URL="{{baseUrl}}"
+amp --model "{{model}}"
+# Example shorthand aliases you can map locally:
+# g25p -> gemini/gemini-2.5-pro
+# cs45 -> cc/claude-sonnet-4-5-20250929`,
+      },
     },
     {
       id: 'qwen',
@@ -394,12 +465,36 @@
       category: 'cli',
       image: '/providers/qwen.png',
       color: '#10B981',
-      description: 'Alibaba Qwen Code CLI — supports OpenAI, Anthropic & Gemini providers',
+      description: 'Alibaba Qwen Code CLI — supports OpenAI, Anthropic & Gemini providers via PanRouter',
       configType: 'guide',
-      instructions: [
-        `Configure ~/.qwen/settings.json:`,
-        `Set "selectedType": "openai", "baseUrl": "${localOrigin}/v1", "apiKey": "<your-api-key>"`,
+      notes: [
+        { type: 'info', text: 'Qwen Code supports multiple provider types (openai, anthropic, gemini) via modelProviders in settings.json. PanRouter works as an OpenAI-compatible endpoint.' },
+        { type: 'info', text: 'Any model available in PanRouter can be used — not just Qwen models. Select from Qwen, Claude, Gemini, GPT, and more.' },
+        { type: 'warning', text: 'Config path: Linux/macOS ~/.qwen/settings.json • Windows %USERPROFILE%\\.qwen\\settings.json' },
+        { type: 'error', text: 'Qwen OAuth free tier was discontinued on 2026-04-15. Use PanRouter with alicode/openrouter/anthropic/gemini providers instead.' },
       ],
+      guideSteps: [
+        { step: 1, title: 'Install Qwen Code', desc: 'npm install -g @qwen-code/qwen-code' },
+        { step: 2, title: 'API Key', type: 'apiKeySelector' },
+        { step: 3, title: 'Base URL', value: '{{baseUrl}}', copyable: true },
+        { step: 4, title: 'Select Model', type: 'modelSelector' },
+        { step: 5, title: 'Save Config', desc: 'Copy the JSON below to your ~/.qwen/settings.json file.' },
+      ],
+      codeBlock: {
+        language: 'json',
+        code: `{
+  "security": {
+    "auth": {
+      "selectedType": "openai",
+      "apiKey": "{{apiKey}}",
+      "baseUrl": "{{baseUrl}}"
+    }
+  },
+  "model": {
+    "name": "{{model}}"
+  }
+}`,
+      },
     },
     {
       id: 'deepseek-tui',
@@ -435,11 +530,36 @@
       color: '#7C3AED',
       description: 'OpenDesign — claude.ai/design open-sourced! Agent-native design skills pack',
       configType: 'guide',
-      instructions: [
-        `/plugin marketplace add manalkaff/opendesign`,
-        `/plugin install opendesign@opendesign`,
-        `Inherits host agent's model config via panrouter-go.`,
+      notes: [
+        { type: 'info', text: "OpenDesign ships as a plugin/skills pack installed into Claude Code, Cursor, OpenAI Codex, Gemini CLI, or OpenCode. It inherits the host agent's model config, so once your host points at PanRouter, /opendesign design sessions route through PanRouter automatically — no extra env vars needed." },
+        { type: 'info', text: 'Invoke with /opendesign <brief>. Covers decks, wireframes, interactive prototypes, design-system extraction, and brand systems, with a verifier subagent that checks output against the brief.' },
       ],
+      guideSteps: [
+        { step: 1, title: 'Install the plugin', desc: 'Pick your host below and run the matching install command from the matrix.' },
+        { step: 2, title: 'No config needed', desc: 'OpenDesign runs inside your host agent and uses its model config. If the host already routes through PanRouter, /opendesign traffic does too.' },
+        { step: 3, title: 'Start designing', desc: 'Invoke OpenDesign from your agent:', value: '/opendesign make a pitch deck for a seed-stage AI company, 10 slides', copyable: true },
+      ],
+      codeBlock: {
+        language: 'bash',
+        code: `# Claude Code
+/plugin marketplace add manalkaff/opendesign
+/plugin install opendesign@opendesign
+
+# Cursor
+/add-plugin opendesign
+
+# OpenAI Codex CLI
+/plugins   # search "opendesign" -> Install Plugin
+
+# OpenAI Codex App
+# Plugins sidebar -> OpenDesign (Design section) -> +
+
+# Gemini CLI
+gemini extensions install https://github.com/manalkaff/opendesign
+
+# OpenCode
+# Fetch and follow .opencode/INSTALL.md from the repo`,
+      },
     },
     {
       id: 'pi',
@@ -673,8 +793,16 @@
       <div
         role="button"
         tabindex="0"
-        onclick={() => (selectedTool = tool)}
-        onkeydown={(e) => e.key === 'Enter' && (selectedTool = tool)}
+        onclick={() => {
+          guideModel = ''
+          selectedTool = tool
+        }}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            guideModel = ''
+            selectedTool = tool
+          }
+        }}
         class="group p-4 rounded-xl bg-surface border border-border hover:border-brand-500/40 hover:shadow-lg transition cursor-pointer flex flex-col justify-between space-y-3"
       >
         <div class="space-y-2">
@@ -827,6 +955,122 @@
           onStatusChange={loadStatuses}
         />
       {:else}
+        {#if selectedTool.notes?.length}
+          <div class="space-y-2">
+            {#each selectedTool.notes as note}
+              <div
+                class="flex items-start gap-2.5 p-2.5 rounded-lg border text-xs {note.type === 'error'
+                  ? 'bg-red-500/10 border-red-500/30 text-red-500'
+                  : note.type === 'warning'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                    : 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400'}"
+              >
+                <span class="material-symbols-outlined text-[16px] shrink-0">
+                  {note.type === 'error' ? 'error' : note.type === 'warning' ? 'warning' : 'info'}
+                </span>
+                <p class="leading-relaxed">{note.text}</p>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        {#if selectedTool.guideSteps?.length}
+          <div class="space-y-2">
+            <span class="text-xs font-bold text-text-main">Setup Instructions</span>
+            <div class="space-y-2 text-xs">
+              {#each selectedTool.guideSteps as item (item.step)}
+                <div class="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-2 border border-border/60">
+                  <span
+                    class="w-5 h-5 rounded-full text-white font-bold flex items-center justify-center text-[10px] shrink-0 mt-0.5"
+                    style="background-color: {selectedTool.color}"
+                  >
+                    {item.step}
+                  </span>
+                  <div class="flex-1 min-w-0 space-y-1.5">
+                    <p class="font-semibold text-text-main">{item.title}</p>
+                    {#if item.desc}
+                      <p class="text-text-muted leading-relaxed">{item.desc}</p>
+                    {/if}
+                    {#if item.type === 'apiKeySelector'}
+                      <div class="flex items-center gap-2">
+                        <code class="flex-1 px-2 py-1.5 rounded bg-bg border border-border font-mono truncate">
+                          {snippetApiKey}
+                        </code>
+                        <button
+                          type="button"
+                          onclick={() => copyText(snippetApiKey, `step-key-${item.step}`)}
+                          class="p-1.5 text-text-subtle hover:text-text-main cursor-pointer"
+                          title="Copy API key"
+                        >
+                          {#if copiedSnippetId === `step-key-${item.step}`}
+                            <Check class="w-3.5 h-3.5 text-success" />
+                          {:else}
+                            <Copy class="w-3.5 h-3.5" />
+                          {/if}
+                        </button>
+                      </div>
+                    {/if}
+                    {#if item.type === 'modelSelector'}
+                      <input
+                        type="text"
+                        bind:value={guideModel}
+                        placeholder="provider/model-id"
+                        class="w-full px-2 py-1.5 rounded bg-bg border border-border text-xs text-text-main focus:outline-none focus:border-brand-500 font-mono"
+                      />
+                    {/if}
+                    {#if item.value}
+                      <div class="flex items-center gap-2">
+                        <code class="flex-1 px-2 py-1.5 rounded bg-bg border border-border font-mono truncate">
+                          {replaceGuideVars(item.value)}
+                        </code>
+                        {#if item.copyable}
+                          <button
+                            type="button"
+                            onclick={() => copyText(replaceGuideVars(item.value || ''), `step-${item.step}`)}
+                            class="p-1.5 text-text-subtle hover:text-text-main cursor-pointer"
+                            title="Copy"
+                          >
+                            {#if copiedSnippetId === `step-${item.step}`}
+                              <Check class="w-3.5 h-3.5 text-success" />
+                            {:else}
+                              <Copy class="w-3.5 h-3.5" />
+                            {/if}
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </div>
+
+          {#if selectedTool.codeBlock}
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-text-main uppercase tracking-wide">
+                  {selectedTool.codeBlock.language}
+                </span>
+                <button
+                  type="button"
+                  onclick={() => copyText(replaceGuideVars(selectedTool?.codeBlock?.code || ''), 'codeblock')}
+                  class="flex items-center gap-1 text-xs font-semibold text-brand-500 hover:opacity-80 cursor-pointer"
+                >
+                  {#if copiedSnippetId === 'codeblock'}
+                    <Check class="w-3.5 h-3.5 text-success" />
+                    <span>Copied!</span>
+                  {:else}
+                    <Copy class="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  {/if}
+                </button>
+              </div>
+              <pre class="p-3 rounded-xl bg-bg border border-border overflow-x-auto"><code class="font-mono text-xs whitespace-pre">{replaceGuideVars(selectedTool.codeBlock.code)}</code></pre>
+            </div>
+          {/if}
+        {/if}
+
+        {#if !selectedTool.guideSteps?.length}
         <!-- Quick Copy Snippet (if env variables available) -->
         {#if selectedTool.envVars}
           <div class="space-y-2">
@@ -891,6 +1135,7 @@
               {/each}
             </div>
           </div>
+        {/if}
         {/if}
       {/if}
 

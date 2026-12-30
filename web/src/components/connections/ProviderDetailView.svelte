@@ -194,6 +194,28 @@
       .filter((c) => c.provider === providerId)
       .sort((a, b) => (a.priority ?? 999999) - (b.priority ?? 999999))
   )
+  // Older bulk adds wrote every row at priority 1. Repair the pool once per
+  // provider view so the displayed ranks are unique before the operator acts.
+  const priorityRepairAttempted = new Set<string>()
+  $effect(() => {
+    if (!providerId || providerConnections.length < 2 || priorityRepairAttempted.has(providerId)) return
+    const seen = new Set<number>()
+    let duplicate = false
+    for (const conn of providerConnections) {
+      if (typeof conn.priority !== 'number') continue
+      if (seen.has(conn.priority)) {
+        duplicate = true
+        break
+      }
+      seen.add(conn.priority)
+    }
+    if (!duplicate) return
+    priorityRepairAttempted.add(providerId)
+    api
+      .normalizeProviderPriorities(providerId)
+      .then(() => onRefresh())
+      .catch(() => {})
+  })
   let isProviderAllDisabled = $derived(
     providerConnections.length > 0 && providerConnections.every((c) => c.isActive === 0)
   )
@@ -258,6 +280,12 @@
   let currentTime = $state(Date.now())
 
   onMount(() => {
+    void api
+      .browserStatus()
+      .then((res) => {
+        browserAvailable = res.available
+      })
+      .catch(() => {})
     const timer = setInterval(() => {
       currentTime = Date.now()
     }, 1000)
@@ -827,7 +855,9 @@
   // is only renewed by the browser that solves its challenge. So the renewal
   // opens a browser and waits for a human.
   let isDeepSeekWeb = $derived(providerId === 'deepseek-web')
+  let isGrokWeb = $derived(providerId === 'grok-web')
   let renewingConnId = $state<string | null>(null)
+  let browserAvailable = $state(true)
   // The session API has to be asked about an account that can actually serve.
   // Connections are ordered by priority, and a disabled one can sort first —
   // its rejected credential reports `banned`/`unauthorized` and blanks the
@@ -1430,6 +1460,20 @@
     renewingConnId = conn.id
     try {
       await api.renewDeepSeekCredential(conn.id)
+      alert('The credential was renewed.')
+      onRefresh()
+    } catch (err) {
+      alert(`The renewal failed: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      renewingConnId = null
+    }
+  }
+
+  async function renewGrokCredential(conn: ProviderConnection) {
+    if (renewingConnId) return
+    renewingConnId = conn.id
+    try {
+      await api.renewGrokCredential(conn.id)
       alert('The credential was renewed.')
       onRefresh()
     } catch (err) {
@@ -4383,8 +4427,16 @@
                         <MenuItem
                           label="Renew credential"
                           icon="lock_reset"
-                          disabled={renewingConnId === conn.id}
+                          disabled={renewingConnId === conn.id || !browserAvailable}
                           onSelect={() => renewDeepSeekCredential(conn)}
+                        />
+                      {/if}
+                      {#if isGrokWeb}
+                        <MenuItem
+                          label="Renew cookie"
+                          icon="lock_reset"
+                          disabled={renewingConnId === conn.id || !browserAvailable}
+                          onSelect={() => renewGrokCredential(conn)}
                         />
                       {/if}
                       <MenuItem label="Edit" icon="edit" onSelect={() => openEditConnection(conn)} />
@@ -5794,7 +5846,8 @@
   providerName={providerName}
   isCompatible={!!selectedNode}
   isAnthropic={selectedNode?.apiType === 'responses'}
-  existingNames={connections.map((c) => c.name).filter((n): n is string => !!n)}
+  existingNames={providerConnections.map((c) => c.name).filter((n): n is string => !!n)}
+  existingPriorities={providerConnections.map((c) => c.priority).filter((p): p is number => typeof p === 'number')}
   {proxyPools}
   error={addConnectionError}
   onClose={() => {

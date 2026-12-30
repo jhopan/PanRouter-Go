@@ -52,7 +52,8 @@
   // silently rewrite it, so the operator is asked once per card.
   let endpointChoice = $state<Record<string, 'stored' | 'link'>>({})
   let existingNodes = $state<ProviderNode[]>([])
-  let existingNames = $state<string[]>([])
+  let existingNamesByProvider = $state<Record<string, string[]>>({})
+  let existingPriorities = $state<Record<string, number[]>>({})
 
 
   // Seed once per open, keyed on the provider ids the links name. A reopen of
@@ -105,11 +106,20 @@
     Promise.all([api.getProviderNodes(), api.getConnections()])
       .then(([nodes, conns]) => {
         existingNodes = nodes
-        existingNames = conns.map((c) => c.name || '')
+        const namesByProvider: Record<string, string[]> = {}
+        const byProvider: Record<string, number[]> = {}
+        for (const c of conns) {
+          if (c.name) (namesByProvider[c.provider] ??= []).push(c.name)
+          if (typeof c.priority !== 'number' || !Number.isFinite(c.priority)) continue
+          ;(byProvider[c.provider] ??= []).push(c.priority)
+        }
+        existingNamesByProvider = namesByProvider
+        existingPriorities = byProvider
       })
       .catch(() => {
         existingNodes = []
-        existingNames = []
+        existingNamesByProvider = {}
+        existingPriorities = {}
       })
   })
 
@@ -207,6 +217,8 @@
         urlSuffix: suffixOf(link.prov),
       })
     }
+    const maxPriority = Math.max(0, ...(existingPriorities[link.prov] ?? []))
+    const priority = maxPriority + 1
     const created = await api.createConnection({
       provider: link.prov,
       // "compatible", not "apikey": that is what AddConnectionModal sends for a
@@ -214,8 +226,12 @@
       authType: 'compatible',
       apiKey: form.apiKey,
       name: form.name || `${link.name || link.prov} Key`,
-      priority: 1,
+      priority,
     })
+    existingPriorities = {
+      ...existingPriorities,
+      [link.prov]: [...(existingPriorities[link.prov] ?? []), priority],
+    }
     let added = 0
     let skipped = 0
     let modelError = ''
@@ -262,12 +278,14 @@
     // its keys deliberately, and "Foxtrot A" should stay "Foxtrot A" unless that
     // name is genuinely taken. So the name is taken verbatim when it is free,
     // and the helper's gap-filled form is used only for the names that collide.
-    let names = [...existingNames]
+    let names = [...(existingNamesByProvider[link.prov] ?? [])]
     const taken = new Set(names.map((n) => n.toLowerCase()))
     const planned = planBulkAdd(
       link.keys.map((k) => `${k.name || 'Key'}|${k.key}`),
       names,
     )
+    const startPriority = Math.max(0, ...(existingPriorities[link.prov] ?? [])) + 1
+    let nextPriority = startPriority
     for (const entry of planned) {
       const wanted = link.keys[planned.indexOf(entry)]?.name?.trim() || ''
       const finalName = wanted && !taken.has(wanted.toLowerCase()) ? wanted : entry.name
@@ -277,10 +295,16 @@
         authType: 'compatible',
         apiKey: entry.apiKey,
         name: finalName,
-        priority: 1,
+        priority: nextPriority++,
       })
       names.push(finalName)
     }
+    existingNamesByProvider = { ...existingNamesByProvider, [link.prov]: names }
+    existingPriorities = {
+      ...existingPriorities,
+      [link.prov]: [...(existingPriorities[link.prov] ?? []), ...planned.map((_, i) => startPriority + i)],
+    }
+    await api.normalizeProviderPriorities(link.prov).catch(() => {})
     let added = 0
     let skipped = 0
     let modelError = ''

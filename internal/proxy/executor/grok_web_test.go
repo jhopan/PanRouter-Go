@@ -36,6 +36,9 @@ func TestGrokBuildCookieHeader(t *testing.T) {
 		{"full blob with pairs", "foo=1; sso=eyJabc; sso-rw=rw1; cf_clearance=cf1; other=2", "sso=eyJabc; sso-rw=rw1; cf_clearance=cf1"},
 		{"bearer prefix", "bearer sso=eyJabc", "sso=eyJabc"},
 		{"cookie label", "cookie: sso=eyJabc", "sso=eyJabc"},
+		{"Cookie-Editor JSON array", `[{"domain":".grok.com","name":"sso","value":"eyJabc"},{"domain":".grok.com","name":"sso-rw","value":"rw1"},{"name":"_fbp","value":"x"}]`, "sso=eyJabc; sso-rw=rw1"},
+		{"Playwright storage state", `{"cookies":[{"name":"sso","value":"eyJabc"},{"name":"cf_clearance","value":"cf1"}]}`, "sso=eyJabc; cf_clearance=cf1"},
+		{"JSON without sso", `[{"name":"_fbp","value":"x"}]`, ""},
 		{"no sso", "foo=1; bar=2", ""},
 		{"empty", "", ""},
 	}

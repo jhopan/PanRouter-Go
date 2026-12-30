@@ -69,6 +69,14 @@ const netlifyRelayCode = `exports.handler = async (event) => {
     headers[k.toLowerCase()] = v;
   }
 
+  const expected = process.env.RELAY_AUTH_TOKEN;
+  if (expected && headers["x-relay-auth"] !== expected) {
+    return {
+      statusCode: 401,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: "Unauthorized relay request" }),
+    };
+  }
   const target = headers["x-relay-target"];
   const relayPath = headers["x-relay-path"] || "/";
 
@@ -84,7 +92,7 @@ const netlifyRelayCode = `exports.handler = async (event) => {
   const forwardHeaders = { ...event.headers };
   for (const k of Object.keys(forwardHeaders)) {
     const lower = k.toLowerCase();
-    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "host") {
+    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "x-relay-auth" || lower === "host") {
       delete forwardHeaders[k];
     }
   }

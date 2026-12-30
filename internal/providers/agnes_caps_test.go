@@ -98,8 +98,8 @@ func TestAgnesRegistryParity(t *testing.T) {
 	if !ok {
 		t.Fatal("agnes is missing from the registry")
 	}
-	if meta.Category != CategoryAPIKey {
-		t.Errorf("category = %v, want apikey", meta.Category)
+	if meta.Category != CategoryFreeTier {
+		t.Errorf("category = %v, want freeTier", meta.Category)
 	}
 	if meta.Priority != 61 {
 		t.Errorf("priority = %d, want 61", meta.Priority)

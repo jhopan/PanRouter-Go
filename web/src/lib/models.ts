@@ -1536,6 +1536,21 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "name": "Agnes 3.0 Pro"
     },
     {
+      "id": "agnes-image-2.0-flash",
+      "name": "Agnes Image 2.0 Flash",
+      "kind": "image"
+    },
+    {
+      "id": "agnes-image-2.1-flash",
+      "name": "Agnes Image 2.1 Flash",
+      "kind": "image"
+    },
+    {
+      "id": "agnes-image-2.5-flash",
+      "name": "Agnes Image 2.5 Flash",
+      "kind": "image"
+    },
+    {
       "id": "agnes-video-2.5-flash",
       "name": "Agnes Video 2.5 Flash",
       "kind": "video"

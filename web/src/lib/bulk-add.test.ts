@@ -6,16 +6,16 @@ import assert from 'node:assert'
 import { describe, it } from 'node:test'
 import { planBulkAdd } from './bulk-add'
 
-describe('planBulkAdd: auto-named gap-fill', () => {
+describe('planBulkAdd: auto-named continuation', () => {
   it('uses Key 1..N by paste index when nothing exists', () => {
     const out = planBulkAdd(['sk-a', 'sk-b', 'sk-c'], [])
     assert.deepStrictEqual(out.map((o) => o.name), ['Key 1', 'Key 2', 'Key 3'])
     assert.ok(out.every((o) => o.skipped === false))
   })
 
-  it('gap-fills around existing names — never reuses an existing name', () => {
+  it('continues after the highest existing index instead of filling gaps', () => {
     const out = planBulkAdd(['sk-a', 'sk-b', 'sk-c', 'sk-d'], ['Key 3', 'Key 5'])
-    assert.deepStrictEqual(out.map((o) => o.name), ['Key 1', 'Key 2', 'Key 4', 'Key 6'])
+    assert.deepStrictEqual(out.map((o) => o.name), ['Key 6', 'Key 7', 'Key 8', 'Key 9'])
   })
 
   it('continues past the highest existing index when low slots are taken', () => {
@@ -38,13 +38,13 @@ describe('planBulkAdd: auto-named gap-fill', () => {
 })
 
 describe('planBulkAdd: custom name|apiKey', () => {
-  it('uses the literal base name with a gap-filled index', () => {
+  it('uses the literal base name with a continuing index', () => {
     const out = planBulkAdd(['Prod|sk-1', 'Prod|sk-2'], [])
     assert.deepStrictEqual(out.map((o) => o.name), ['Prod 1', 'Prod 2'])
     assert.deepStrictEqual(out.map((o) => o.apiKey), ['sk-1', 'sk-2'])
   })
 
-  it('custom name avoids an existing same-base name', () => {
+  it('custom name continues after an existing same-base name', () => {
     const out = planBulkAdd(['Prod|sk-new'], ['Prod 1'])
     assert.strictEqual(out[0].name, 'Prod 2')
   })
@@ -101,4 +101,5 @@ describe('planBulkAdd: robustness', () => {
     const out = planBulkAdd(['sk-a'], null)
     assert.strictEqual(out[0].name, 'Key 1')
   })
+
 })

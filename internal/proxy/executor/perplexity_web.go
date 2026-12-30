@@ -34,9 +34,29 @@ import (
 
 const (
 	perplexityWebAPIVersion = "2.18"
+	perplexityWebCookieName = "__Secure-next-auth.session-token"
 
 	perplexityWebUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
+
+// PerplexityWebCookieHeader normalizes a pasted credential into a Cookie
+// header. It accepts a full cookie header, a bare session token, or a
+// Cookie-Editor JSON array / Playwright storage-state export.
+func PerplexityWebCookieHeader(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
+		if expanded, ok := expandWebCookieJSON(s); ok {
+			return expanded
+		}
+	}
+	if strings.Contains(s, "=") {
+		return s
+	}
+	return perplexityWebCookieName + "=" + s
+}
 
 // perplexityModelMap maps a panrouter model id to (mode, model_preference).
 var perplexityModelMap = map[string][2]string{
@@ -300,7 +320,7 @@ func ForwardPerplexityWeb(w http.ResponseWriter, req *Request) error {
 	if token, ok := req.ConnData["accessToken"].(string); ok && token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+token)
 	} else {
-		httpReq.Header.Set("Cookie", "__Secure-next-auth.session-token="+req.APIKey)
+		httpReq.Header.Set("Cookie", PerplexityWebCookieHeader(req.APIKey))
 	}
 
 	client := req.Client

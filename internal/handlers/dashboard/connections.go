@@ -1017,6 +1017,38 @@ func (h *DashboardHandler) HandleReorderConnection(w http.ResponseWriter, r *htt
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id, "connections": conns})
 }
 
+// HandleNormalizeProviderPriorities handles POST /api/connections/normalize-priorities.
+// Body: {"provider":"agnes"}. It repairs duplicate or gapped priorities in one
+// transaction, preserving the current order, and returns the renumbered pool.
+func (h *DashboardHandler) HandleNormalizeProviderPriorities(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
+		return
+	}
+	var body struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if strings.TrimSpace(body.Provider) == "" {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing provider")
+		return
+	}
+	if err := h.Repo.NormalizeProviderConnectionPriorities(body.Provider); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	conns, err := h.Repo.GetProviderConnections(body.Provider, false)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "connections": conns})
+}
+
 func mergeMapField(target map[string]any, key string, source map[string]any) {
 	existing, _ := target[key].(map[string]any)
 	if existing == nil {

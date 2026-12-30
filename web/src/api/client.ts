@@ -1528,8 +1528,13 @@ export const api = {
    */
   geminiWebBrowserLogin: async (): Promise<{ cookie: string }> =>
     request<{ cookie: string }>('/api/providers/gemini-web/browser-login', { method: 'POST' }),
+  /** Whether this machine has a browser the throwaway-browser flows can drive. */
+  browserStatus: async (): Promise<{ available: boolean; path?: string }> =>
+    request<{ available: boolean; path?: string }>('/api/providers/browser-status'),
   chatGptWebBrowserLogin: async (): Promise<{ cookie: string }> =>
     request<{ cookie: string }>('/api/providers/chatgpt-web/browser-login', { method: 'POST' }),
+  grokWebBrowserLogin: async (): Promise<{ cookie: string }> =>
+    request<{ cookie: string }>('/api/providers/grok-web/browser-login', { method: 'POST' }),
   /**
    * Open a throwaway browser and sign in to DeepSeek Web, so the credential is
    * captured without a browser that keeps running and rotating the same
@@ -1564,6 +1569,14 @@ export const api = {
   renewDeepSeekCredential: async (id: string): Promise<{ renewed: boolean }> =>
     request<{ renewed: boolean }>(`/api/connections/${id}/renew-deepseek`, { method: 'POST' }),
   /**
+   * Renew one Grok Web connection's cookie.
+   *
+   * A browser opens and waits for the grok.com sign-in, so this call takes as
+   * long as the operator takes to sign in. The cookie is written to the row.
+   */
+  renewGrokCredential: async (id: string): Promise<{ renewed: boolean }> =>
+    request<{ renewed: boolean }>(`/api/connections/${id}/renew-grok`, { method: 'POST' }),
+  /**
    * Read a session out of a browser that is already signed in, and answer with
    * the cookie header to paste. The warning says what to do about a browser
    * that is still running.
@@ -1575,6 +1588,11 @@ export const api = {
     }),
   chatGptWebImportChrome: async (profile?: string): Promise<{ cookie: string; warning: string }> =>
     request<{ cookie: string; warning: string }>('/api/providers/chatgpt-web/import-chrome', {
+      method: 'POST',
+      body: JSON.stringify({ profile: profile ?? '' }),
+    }),
+  grokWebImportChrome: async (profile?: string): Promise<{ cookie: string; warning: string }> =>
+    request<{ cookie: string; warning: string }>('/api/providers/grok-web/import-chrome', {
       method: 'POST',
       body: JSON.stringify({ profile: profile ?? '' }),
     }),
@@ -1609,6 +1627,16 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ direction }),
+      }
+    ),
+  // normalizeProviderPriorities repairs duplicate/gapped ranks in one server
+  // transaction, preserving the provider's current order.
+  normalizeProviderPriorities: (provider: string) =>
+    request<{ status: string; connections: ProviderConnection[] }>(
+      '/api/connections/normalize-priorities',
+      {
+        method: 'POST',
+        body: JSON.stringify({ provider }),
       }
     ),
   deleteConnection: (id: string) =>

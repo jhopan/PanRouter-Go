@@ -388,16 +388,6 @@ func (h *DashboardHandler) testRelayPool(w http.ResponseWriter, r *http.Request,
 		handlerutil.WriteJSON(w, http.StatusOK, body)
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, relayURL, nil)
-	if err != nil {
-		finish(false, "invalid relay URL format")
-		return
-	}
-	req.Header.Set("x-relay-target", "https://httpbin.org")
-	req.Header.Set("x-relay-path", "/get")
-	if strings.TrimSpace(relayToken) != "" {
-		req.Header.Set("x-relay-auth", strings.TrimSpace(relayToken))
-	}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 	}
@@ -406,20 +396,43 @@ func (h *DashboardHandler) testRelayPool(w http.ResponseWriter, r *http.Request,
 		Transport: tr,
 		Timeout:   10 * time.Second,
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		msg := err.Error()
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) && urlErr.Timeout() {
-			msg = "Relay test timed out"
+	// Probe a small set of well-known targets: httpbin.org/get first (the
+	// upstream parity target), then Cloudflare trace and Google generate_204 so
+	// a relay whose network blocks one target is not reported dead.
+	targets := [][2]string{
+		{"https://httpbin.org", "/get"},
+		{"https://cloudflare.com", "/cdn-cgi/trace"},
+		{"https://www.google.com", "/generate_204"},
+	}
+	lastErr := "relay test failed"
+	for _, target := range targets {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, relayURL, nil)
+		if err != nil {
+			finish(false, "invalid relay URL format")
+			return
 		}
-		finish(false, msg)
+		req.Header.Set("x-relay-target", target[0])
+		req.Header.Set("x-relay-path", target[1])
+		if strings.TrimSpace(relayToken) != "" {
+			req.Header.Set("x-relay-auth", strings.TrimSpace(relayToken))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			msg := err.Error()
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) && urlErr.Timeout() {
+				msg = "Relay test timed out"
+			}
+			lastErr = msg
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			lastErr = "relay test failed with status " + resp.Status
+			continue
+		}
+		finish(true, "")
 		return
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		finish(false, "relay test failed with status "+resp.Status)
-		return
-	}
-	finish(true, "")
+	finish(false, lastErr)
 }
