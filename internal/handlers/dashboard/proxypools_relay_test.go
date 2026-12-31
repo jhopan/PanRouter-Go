@@ -11,6 +11,79 @@ import (
 // Upstream parity: relay-type pools (vercel/cloudflare/deno) must be tested
 // with a plain GET carrying x-relay-target/x-relay-path headers — never
 // dialed as an HTTP proxy (which fails with "malformed HTTP status code").
+func TestTestRelayPoolFallsBackInOrder(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("failed to create proxyPools table: %v", err)
+	}
+
+	var targets, paths []string
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targets = append(targets, r.Header.Get("x-relay-target"))
+		paths = append(paths, r.Header.Get("x-relay-path"))
+		if len(targets) < 3 {
+			http.Error(w, "blocked", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer relay.Close()
+
+	router := setupTestRouter(repo)
+	bodyBytes, err := json.Marshal(map[string]any{
+		"name":     "Fallback relay",
+		"proxyUrl": relay.URL,
+		"type":     "cloudflare",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createReq := httptest.NewRequest(http.MethodPost, "/api/proxy-pools", bytes.NewReader(bodyBytes))
+	createReq.Header.Set("Content-Type", "application/json")
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create pool expected 200, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+	var pool map[string]any
+	if err := json.Unmarshal(createRec.Body.Bytes(), &pool); err != nil {
+		t.Fatal(err)
+	}
+
+	testReq := httptest.NewRequest(http.MethodPost, "/api/proxy-pools/"+pool["id"].(string)+"/test", nil)
+	testRec := httptest.NewRecorder()
+	router.ServeHTTP(testRec, testReq)
+	if testRec.Code != http.StatusOK {
+		t.Fatalf("test relay expected 200, got %d: %s", testRec.Code, testRec.Body.String())
+	}
+	var result map[string]any
+	if err := json.Unmarshal(testRec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["success"] != true {
+		t.Fatalf("fallback success = %v, want true", result["success"])
+	}
+	wantTargets := []string{"https://httpbin.org", "https://cloudflare.com", "https://www.google.com"}
+	wantPaths := []string{"/get", "/cdn-cgi/trace", "/generate_204"}
+	if len(targets) != len(wantTargets) {
+		t.Fatalf("probe targets = %v, want %v", targets, wantTargets)
+	}
+	for i := range wantTargets {
+		if targets[i] != wantTargets[i] || paths[i] != wantPaths[i] {
+			t.Fatalf("probe %d = %s %s, want %s %s", i+1, targets[i], paths[i], wantTargets[i], wantPaths[i])
+		}
+	}
+}
+
 func TestTestRelayPool(t *testing.T) {
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
