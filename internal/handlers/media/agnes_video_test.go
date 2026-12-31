@@ -138,6 +138,58 @@ func TestHandleVideoGenerations_AgnesCreatesPollsAndClamps(t *testing.T) {
 	}
 }
 
+func TestHandleVideoGenerations_AgnesRetriesQueueFull(t *testing.T) {
+	prevInterval, prevWait := agnesVideoPollInterval, agnesVideoMaxWait
+	prevDelay, prevRetries := agnesVideoCreateRetryDelay, agnesVideoCreateRetries
+	agnesVideoPollInterval = time.Millisecond
+	agnesVideoMaxWait = time.Minute
+	agnesVideoCreateRetryDelay = time.Millisecond
+	agnesVideoCreateRetries = 3
+	defer func() {
+		agnesVideoPollInterval, agnesVideoMaxWait = prevInterval, prevWait
+		agnesVideoCreateRetryDelay, agnesVideoCreateRetries = prevDelay, prevRetries
+	}()
+
+	createCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/videos" {
+			createCalls++
+			if createCalls == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"code":"video_queue_full","message":"video queue is full, please retry later"}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"video_id":"task-retry"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"completed","url":"https://example.com/retry.mp4"}`)
+	}))
+	defer upstream.Close()
+
+	database, cleanup := setupMultimodalTestDB(t)
+	defer cleanup()
+	data, _ := json.Marshal(map[string]any{"apiKey": "sk-agnes", "baseUrl": upstream.URL})
+	if _, err := database.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('conn-agnes-retry', 'agnes', 'apikey', 'Agnes Test', 1, 1, ?, '2026-12-31T00:00:00Z', '2026-12-31T00:00:00Z')`, string(data)); err != nil {
+		t.Fatalf("seed agnes connection: %v", err)
+	}
+
+	handler := newTestMediaHandler(db.NewRepo(database))
+	req := httptest.NewRequest("POST", "/v1/videos/generations", strings.NewReader(`{"model":"agnes/agnes-video-2.5-flash","prompt":"a cat"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.HandleVideoGenerations(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if createCalls != 2 {
+		t.Errorf("create calls = %d, want 2", createCalls)
+	}
+}
+
 func TestHandleVideoGenerations_AgnesMissingPromptIs400(t *testing.T) {
 	database, cleanup := setupMultimodalTestDB(t)
 	defer cleanup()

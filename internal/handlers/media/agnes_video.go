@@ -193,25 +193,43 @@ func (h *MediaHandler) handleAgnesVideo(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(r.Context(), agnesVideoMaxWait+time.Minute)
 	defer cancel()
 
-	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, createURL, bytes.NewReader(createBody))
-	if err != nil {
-		return agnesVideoFail(http.StatusInternalServerError, "create request: %v", err)
-	}
-	createReq.Header.Set("Content-Type", "application/json")
-	handlerutil.SetAuthHeader(createReq, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
-	for k, v := range providerCfg.StaticHeaders {
-		if createReq.Header.Get(k) == "" {
-			createReq.Header.Set(k, v)
+	var createRaw []byte
+	for attempt := 1; attempt <= agnesVideoCreateRetries; attempt++ {
+		createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, createURL, bytes.NewReader(createBody))
+		if err != nil {
+			return agnesVideoFail(http.StatusInternalServerError, "create request: %v", err)
 		}
-	}
-	createResp, err := client.Do(createReq)
-	if err != nil {
-		return agnesVideoFail(http.StatusBadGateway, "agnes video create failed: %v", err)
-	}
-	createRaw, _ := io.ReadAll(io.LimitReader(createResp.Body, 1<<20))
-	_ = createResp.Body.Close()
-	if createResp.StatusCode >= 400 {
-		return agnesVideoFail(createResp.StatusCode, "agnes video create failed: %s", firstN(strings.TrimSpace(string(createRaw)), 300))
+		createReq.Header.Set("Content-Type", "application/json")
+		handlerutil.SetAuthHeader(createReq, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
+		for k, v := range providerCfg.StaticHeaders {
+			if createReq.Header.Get(k) == "" {
+				createReq.Header.Set(k, v)
+			}
+		}
+		createResp, err := client.Do(createReq)
+		if err != nil {
+			if attempt < agnesVideoCreateRetries && ctx.Err() == nil {
+				time.Sleep(agnesVideoCreateRetryDelay)
+				continue
+			}
+			return agnesVideoFail(http.StatusBadGateway, "agnes video create failed: %v", err)
+		}
+		createRaw, _ = io.ReadAll(io.LimitReader(createResp.Body, 1<<20))
+		_ = createResp.Body.Close()
+		if createResp.StatusCode < 400 {
+			break
+		}
+		rawText := strings.TrimSpace(string(createRaw))
+		if attempt < agnesVideoCreateRetries && agnesVideoCreateRetryable(createResp.StatusCode, rawText) && ctx.Err() == nil {
+			log.Warn("media", "agnes video create transient error, retrying", "attempt", attempt, "status", createResp.StatusCode)
+			time.Sleep(agnesVideoCreateRetryDelay)
+			continue
+		}
+		status := createResp.StatusCode
+		if strings.Contains(rawText, "video_queue_full") {
+			status = http.StatusTooManyRequests
+		}
+		return agnesVideoFail(status, "agnes video create failed: %s", firstN(rawText, 300))
 	}
 	var created agnesVideoTask
 	if err := json.Unmarshal(createRaw, &created); err != nil {
@@ -291,6 +309,10 @@ func (h *MediaHandler) handleAgnesVideo(w http.ResponseWriter, r *http.Request, 
 			return agnesVideoFail(http.StatusBadGateway, "agnes video generation failed: %v", task.Error)
 		}
 	}
+}
+
+func agnesVideoCreateRetryable(status int, body string) bool {
+	return status == http.StatusTooManyRequests || status >= 500 || strings.Contains(body, "video_queue_full")
 }
 
 func agnesVideoBaseURL(providerBase, connBase string) string {
