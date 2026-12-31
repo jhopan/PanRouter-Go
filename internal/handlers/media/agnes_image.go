@@ -62,14 +62,7 @@ func (h *MediaHandler) handleAgnesImage(w http.ResponseWriter, r *http.Request, 
 	}
 
 	size, _ := req["size"].(string)
-	size = strings.TrimSpace(size)
-	if size == "" {
-		if strings.HasPrefix(model, "agnes-image-2.0") {
-			size = "1024x1024"
-		} else {
-			size = "1K"
-		}
-	}
+	size = agnesImageSize(size, model)
 
 	payload := map[string]any{
 		"model":  model,
@@ -164,6 +157,22 @@ func (h *MediaHandler) handleAgnesImage(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(raw)
 	return nil
+}
+
+// agnesImageSize maps empty/OpenAI "auto" sizes to an Agnes-supported value
+// (1K..4K or WIDTHxHEIGHT) and normalizes lowercase tier suffixes.
+func agnesImageSize(raw, model string) string {
+	size := strings.TrimSpace(raw)
+	if size == "" || strings.EqualFold(size, "auto") {
+		if strings.HasPrefix(model, "agnes-image-2.0") {
+			return "1024x1024"
+		}
+		return "1K"
+	}
+	if len(size) == 2 && (size[1] == 'k' || size[1] == 'K') && size[0] >= '1' && size[0] <= '4' {
+		return strings.ToUpper(size)
+	}
+	return size
 }
 
 func agnesImageInputs(req, extra map[string]any) []string {

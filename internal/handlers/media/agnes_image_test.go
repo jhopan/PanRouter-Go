@@ -71,6 +71,38 @@ func TestHandleImages_AgnesNormalizesPayload(t *testing.T) {
 	}
 }
 
+func TestHandleImages_AgnesAutoSizeUsesDefault(t *testing.T) {
+	var got map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"url":"https://example.com/out.png"}]}`)
+	}))
+	defer upstream.Close()
+
+	database, cleanup := setupMultimodalTestDB(t)
+	defer cleanup()
+	data, _ := json.Marshal(map[string]any{"apiKey": "sk-agnes", "baseUrl": upstream.URL})
+	if _, err := database.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('conn-agnes-auto', 'agnes', 'apikey', 'Agnes Test', 1, 1, ?, '2026-12-31T00:00:00Z', '2026-12-31T00:00:00Z')`, string(data)); err != nil {
+		t.Fatalf("seed agnes connection: %v", err)
+	}
+
+	handler := newTestMediaHandler(db.NewRepo(database))
+	req := httptest.NewRequest("POST", "/v1/images/generations", strings.NewReader(`{"model":"agnes/agnes-image-2.5-flash","prompt":"a cat","size":"auto"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.HandleImages(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got["size"] != "1K" {
+		t.Errorf("size = %v, want 1K", got["size"])
+	}
+}
+
 func TestHandleImages_AgnesDefaultsSizeFor20(t *testing.T) {
 	var got map[string]any
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
