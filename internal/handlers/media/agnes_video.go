@@ -25,8 +25,10 @@ const (
 )
 
 var (
-	agnesVideoPollInterval = 15 * time.Second
-	agnesVideoMaxWait      = 10 * time.Minute
+	agnesVideoPollInterval     = 15 * time.Second
+	agnesVideoMaxWait          = 10 * time.Minute
+	agnesVideoCreateRetries    = 3
+	agnesVideoCreateRetryDelay = 5 * time.Second
 )
 
 type agnesVideoError struct {
