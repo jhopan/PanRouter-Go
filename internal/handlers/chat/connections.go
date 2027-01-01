@@ -51,14 +51,20 @@ func excludedFrom(excludePools []map[string]bool) map[string]bool {
 // use. excludePools carries the pools already refused during this turn, so a
 // rotated attempt never lands back on an egress that just failed.
 func (h *ChatHandler) ResolveProviderProxyPoolID(provider string, excludePools ...map[string]bool) string {
-	id, _ := h.resolveProviderProxyPoolID(provider, excludedFrom(excludePools))
+	id, _ := h.resolveProviderProxyPoolIDWithContext(context.Background(), provider, excludedFrom(excludePools))
 	return id
 }
 
-// resolveProviderProxyPoolID is ResolveProviderProxyPoolID with the sentinel:
-// errNoUsablePool means the pool binding was dropped on purpose (direct
-// attempt), not that the provider is unusable.
 func (h *ChatHandler) resolveProviderProxyPoolID(provider string, excluded map[string]bool) (string, error) {
+	return h.resolveProviderProxyPoolIDWithContext(context.Background(), provider, excluded)
+}
+
+// resolveProviderProxyPoolIDWithContext is ResolveProviderProxyPoolID with the
+// sentinel: errNoUsablePool means the pool binding was dropped on purpose
+// (direct attempt), not that the provider is unusable. For Agnes, cooling-down
+// WARP relays are excluded before selection and return *agnesRelaysCooldownError
+// when every candidate relay is in cooldown so direct IP is never used.
+func (h *ChatHandler) resolveProviderProxyPoolIDWithContext(ctx context.Context, provider string, excluded map[string]bool) (string, error) {
 	if h.Repo == nil {
 		return "", nil
 	}
@@ -77,26 +83,77 @@ func (h *ChatHandler) resolveProviderProxyPoolID(provider string, excluded map[s
 			}
 		}
 	}
+	effectiveExcluded, agnesEarliest := h.withAgnesCooldownExclusions(ctx, provider, singleID, rotate != "", excluded)
+
 	// Pool rotation is a NoAuth-provider feature: the provider card offers it
 	// only inside its `isNoAuth` block, and there `rotateStrategy` holds a POOL
 	// rotation. On a keyed provider the same key holds ACCOUNT rotation, so
 	// honouring it by default would send that provider's egress through pools
 	// its operator never configured. The exception is a live exclusion set: the
-	// loop only fills it after an OpenCode free-tier refusal, and rotating to
-	// the next egress is exactly the fix for that refusal.
-	if rotate != "" && (providers.IsNoAuthProvider(provider) || len(excluded) > 0) {
-		id, rotErr := h.rotatedActiveProxyPoolWithin(provider, rotate, excluded)
+	// loop only fills it after an OpenCode free-tier or Agnes relay refusal, and
+	// rotating to the next egress is exactly the fix for that refusal.
+	if rotate != "" && (providers.IsNoAuthProvider(provider) || len(effectiveExcluded) > 0) {
+		id, rotErr := h.rotatedActiveProxyPoolWithin(provider, rotate, effectiveExcluded)
 		if rotErr != nil {
+			if !agnesEarliest.IsZero() && errors.Is(rotErr, errNoUsablePool) {
+				return "", &agnesRelaysCooldownError{Until: agnesEarliest}
+			}
 			return "", rotErr
 		}
 		if id != "" {
 			return id, nil
 		}
 	}
-	if excluded[singleID] {
+	if effectiveExcluded[singleID] {
+		if !agnesEarliest.IsZero() {
+			return "", &agnesRelaysCooldownError{Until: agnesEarliest}
+		}
 		return "", errNoUsablePool
 	}
 	return singleID, nil
+}
+
+func (h *ChatHandler) withAgnesCooldownExclusions(ctx context.Context, provider, singleID string, checkActive bool, excluded map[string]bool) (map[string]bool, time.Time) {
+	if providers.ResolveAlias(provider) != "agnes" || handlerutil.IsProbeContext(ctx) {
+		return excluded, time.Time{}
+	}
+	var out map[string]bool
+	var earliest time.Time
+	cloneAndExclude := func(poolID string, until time.Time) {
+		if out == nil {
+			out = make(map[string]bool, len(excluded)+2)
+			for k, v := range excluded {
+				out[k] = v
+			}
+		}
+		out[poolID] = true
+		if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
+	}
+	if singleID != "" && !excluded[singleID] {
+		if until, cooling := h.agnesPoolCooldownUntil(ctx, singleID); cooling {
+			cloneAndExclude(singleID, until)
+		}
+	}
+	if checkActive && h.Repo != nil {
+		poolIDs := h.Repo.ActiveScopedPoolIDs("agnes")
+		if len(poolIDs) == 0 {
+			poolIDs = h.Repo.ActivePoolIDsForProvider(provider)
+		}
+		for _, id := range poolIDs {
+			if excluded[id] || (out != nil && out[id]) {
+				continue
+			}
+			if until, cooling := h.agnesPoolCooldownUntil(ctx, id); cooling {
+				cloneAndExclude(id, until)
+			}
+		}
+	}
+	if out == nil {
+		return excluded, time.Time{}
+	}
+	return out, earliest
 }
 
 // poolRotationCursors holds one round-robin cursor per provider. A single
@@ -123,7 +180,7 @@ func (h *ChatHandler) rotatedActiveProxyPoolWithin(provider, strategy string, ex
 	if h.Repo == nil {
 		return "", nil
 	}
-	ids := h.Repo.ActivePoolIDs()
+	ids := h.Repo.ActivePoolIDsForProvider(provider)
 	if len(ids) == 0 {
 		return "", nil
 	}
@@ -190,8 +247,11 @@ func connRotationStrategy(settings *db.SettingsData, provider string) db.Provide
 	strat := db.ProviderStrategy{}
 	hasStrat := false
 	if settings != nil && settings.ProviderStrategies != nil {
-		if s, ok := settings.ProviderStrategies[provider]; ok {
-			strat, hasStrat = s, true
+		for _, key := range providerStrategyKeys(provider) {
+			if s, ok := settings.ProviderStrategies[key]; ok {
+				strat, hasStrat = s, true
+				break
+			}
 		}
 	}
 	if providers.IsNoAuthProvider(provider) {
@@ -269,16 +329,21 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 		// The pre-skip re-verification covers the pin too: its filter reads the
 		// same quota cache, and upstream runs it before the filter for every
 		// candidate.
-		if provider == "antigravity" {
+		if providers.ResolveAlias(provider) == "antigravity" {
 			h.revalidateAntigravitySkips(ctx, []*models.ProviderConnection{conn}, model)
 		}
 		ineligible, reason := h.pinnedConnectionIneligible(conn, excludeIDs, model, serviceKind)
 		if ineligible && isProbe && conn.IsActive == 1 && !slices.Contains(excludeIDs, conn.ID) {
-			// A reauth_required account whose park has run out returns as a
-			// normal probe candidate; while parked it stays ineligible.
+			// A reauth_required or provider-banned account whose park has run out
+			// returns as a normal probe candidate; while parked it stays ineligible.
 			parked := false
 			if db.ConnectionRequiresReauth(conn.Data) {
 				if until, ok := db.ConnectionOAuthLockUntil(conn.Data); ok && until.After(time.Now()) {
+					parked = true
+				}
+			}
+			if !parked {
+				if _, _, banned := db.ConnectionBannedUntil(conn.Data); banned {
 					parked = true
 				}
 			}
@@ -375,7 +440,7 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 		// cache from ever being refreshed — so a stale 0% used to freeze a
 		// healthy account until its own cached resetAt. Bounded per connection
 		// and fail-open.
-		if provider == "antigravity" {
+		if providers.ResolveAlias(provider) == "antigravity" {
 			h.revalidateAntigravitySkips(ctx, connections, model)
 		}
 
@@ -400,8 +465,11 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 		sessionID := handlerutil.GetSessionID(ctx)
 		conn = nil
 		var cooldownUntil time.Time
+		var agnesRelayEarliest time.Time
 		var inCooldown []*models.ProviderConnection
 		now := time.Now()
+		agnesBlockPools := h.agnesBlockPoolMap(provider)
+		excludedPools := excludedFrom(excludePools)
 
 		var strat db.ProviderStrategy
 		hasStrat := false
@@ -426,7 +494,12 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 					if serviceKind == "" || boundConn.IsMediaActive(serviceKind) {
 						if !h.connectionModelBlocked(boundConn, provider, model) {
 							if until, ok := db.ConnectionBlockedUntil(boundConn.Data); !ok || !until.After(now) {
-								conn = boundConn
+								effPool := effectiveAgnesPoolForConn(boundConn, agnesBlockPools)
+								if effPool == "" || !excludedPools[effPool] {
+									if _, cooling := h.agnesConnectionRelayCooldownUntilWithBlocks(ctx, provider, boundConn, agnesBlockPools); !cooling {
+										conn = boundConn
+									}
+								}
 							}
 						}
 					}
@@ -440,6 +513,21 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 		}
 
 		if conn == nil {
+			// Drop provider-banned connections before strategy rotation so
+			// round-robin/sticky never advance timestamps on banned accounts
+			// or feed them into force-fallback.
+			unbanned := make([]*models.ProviderConnection, 0, len(connections))
+			for _, c := range connections {
+				if until, _, banned := db.ConnectionBannedUntilAt(c.Data, now); banned {
+					if cooldownUntil.IsZero() || until.Before(cooldownUntil) {
+						cooldownUntil = until
+					}
+					continue
+				}
+				unbanned = append(unbanned, c)
+			}
+			connections = unbanned
+
 			// Rotate only connections eligible for the requested model.
 			// New session distribution uses round-robin with effective stickyLimit = 1 across
 			// candidate accounts so distinct sessions alternate evenly.
@@ -504,6 +592,21 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 						}
 						continue
 					}
+					// Agnes per-relay cooldown or turn-excluded dead relay: skip every
+					// connection in the same relay block without borrowing another block.
+					if effPool := effectiveAgnesPoolForConn(c, agnesBlockPools); effPool != "" && excludedPools[effPool] {
+						continue
+					}
+					if until, cooling := h.agnesConnectionRelayCooldownUntilWithBlocks(ctx, provider, c, agnesBlockPools); cooling {
+						inCooldown = append(inCooldown, c)
+						if cooldownUntil.IsZero() || until.Before(cooldownUntil) {
+							cooldownUntil = until
+						}
+						if agnesRelayEarliest.IsZero() || until.Before(agnesRelayEarliest) {
+							agnesRelayEarliest = until
+						}
+						continue
+					}
 				}
 				conn = c
 				break
@@ -528,6 +631,9 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 			h.getSessionAffinity().Bind(provider, model, sessionID, conn.ID)
 		}
 		if conn == nil {
+			if !agnesRelayEarliest.IsZero() {
+				return nil, nil, &agnesRelaysCooldownError{Until: agnesRelayEarliest}
+			}
 			// Every candidate was in cooldown, so say when the first one comes
 			// back instead of a bare "all excluded" the caller cannot act on.
 			if !cooldownUntil.IsZero() {
@@ -554,6 +660,13 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 			connData.ProxyPoolID = poolID
 		}
 	}
+	if connData.ProxyPoolID == "" && providers.ResolveAlias(provider) == "agnes" {
+		if blockPools := h.agnesBlockPoolMap(provider); blockPools != nil {
+			if poolID := blockPools[conn.ID]; poolID != "" {
+				connData.ProxyPoolID = poolID
+			}
+		}
+	}
 
 	// providerSpecificData.baseUrl is where the dashboard stores a per-connection
 	// endpoint override (the Ollama Local host field, an Azure endpoint, the
@@ -573,7 +686,9 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 	// provider itself. It used to be read only for the synthesized no-auth
 	// connection, so a stored connection carrying its own key went out
 	// directly — the assignment the dashboard shows was never dialled.
-	h.applyProviderProxyPool(&connData, provider, excludePools...)
+	if poolErr := h.applyProviderProxyPoolWithContext(ctx, &connData, provider, excludePools...); poolErr != nil {
+		return nil, nil, poolErr
+	}
 
 	return conn, &connData, nil
 }
@@ -596,7 +711,7 @@ func (h *ChatHandler) connectionModelBlockedUntil(c *models.ProviderConnection, 
 	// Google flagged the account as ineligible (VALIDATION_REQUIRED): it refuses
 	// every model until someone verifies it in a browser, so the skip is not
 	// model-scoped and comes first (upstream auth.js availability filter).
-	if provider == "antigravity" && antigravityIneligibleSkip(c.ID) {
+	if providers.ResolveAlias(provider) == "antigravity" && antigravityIneligibleSkip(c.ID) {
 		return true, time.Time{}
 	}
 	if model == "" {
@@ -635,19 +750,53 @@ func (h *ChatHandler) connectionModelBlockedUntil(c *models.ProviderConnection, 
 // would loop. With every pool excluded the binding is dropped and the attempt
 // goes direct (errNoUsablePool), which keeps the failover loop moving.
 func (h *ChatHandler) applyProviderProxyPool(connData *ConnectionData, provider string, excludePools ...map[string]bool) {
+	_ = h.applyProviderProxyPoolWithContext(context.Background(), connData, provider, excludePools...)
+}
+
+func (h *ChatHandler) applyProviderProxyPoolWithContext(ctx context.Context, connData *ConnectionData, provider string, excludePools ...map[string]bool) error {
 	if connData == nil {
-		return
+		return nil
 	}
 	excluded := excludedFrom(excludePools)
+	var pinnedCoolingUntil time.Time
 	if connData.ProxyPoolID != "" {
-		if !excluded[connData.ProxyPoolID] {
-			return
+		pinnedID := connData.ProxyPoolID
+		if providers.ResolveAlias(provider) == "agnes" {
+			if !handlerutil.IsProbeContext(ctx) {
+				if until, cooling := h.agnesPoolCooldownUntil(ctx, pinnedID); cooling {
+					return &agnesRelaysCooldownError{Until: until}
+				}
+			}
+			if excluded[pinnedID] {
+				return errNoUsablePool
+			}
+			return nil
 		}
-		connData.ProxyPoolID = ""
+		if excluded[pinnedID] {
+			connData.ProxyPoolID = ""
+		} else {
+			return nil
+		}
 	}
-	if poolID := h.ResolveProviderProxyPoolID(provider, excludePools...); poolID != "" {
+	poolID, err := h.resolveProviderProxyPoolIDWithContext(ctx, provider, excluded)
+	if err != nil {
+		var agErr *agnesRelaysCooldownError
+		if errors.As(err, &agErr) {
+			return agErr
+		}
+		if !pinnedCoolingUntil.IsZero() {
+			return &agnesRelaysCooldownError{Until: pinnedCoolingUntil}
+		}
+		return nil
+	}
+	if poolID != "" {
 		connData.ProxyPoolID = poolID
+		return nil
 	}
+	if !pinnedCoolingUntil.IsZero() {
+		return &agnesRelaysCooldownError{Until: pinnedCoolingUntil}
+	}
+	return nil
 }
 
 // pinnedConnectionIneligible reports whether a client-pinned connection must
@@ -674,9 +823,12 @@ func (h *ChatHandler) pinnedConnectionIneligible(conn *models.ProviderConnection
 	if until, ok := db.ConnectionBlockedUntil(conn.Data); ok && until.After(time.Now()) {
 		return true, "account cooldown until " + until.UTC().Format(time.RFC3339)
 	}
+	if until, cooling := h.agnesConnectionRelayCooldownUntil(context.Background(), conn.Provider, conn); cooling {
+		return true, "agnes relay cooldown until " + until.UTC().Format(time.RFC3339)
+	}
 	// A flagged account refuses every model, so this check is not model-scoped
 	// and runs before the empty-model early return.
-	if conn.Provider == "antigravity" && antigravityIneligibleSkip(conn.ID) {
+	if providers.ResolveAlias(conn.Provider) == "antigravity" && antigravityIneligibleSkip(conn.ID) {
 		return true, "account ineligible"
 	}
 	if model == "" {
@@ -774,7 +926,7 @@ func filterConnectionsForServiceKind(conns []*models.ProviderConnection, service
 // serve — so an exhausted window blocks the whole connection, not one model
 // on it.
 func quotaCacheBlocked(provider, connectionID, model string) bool {
-	switch provider {
+	switch providers.ResolveAlias(provider) {
 	case "antigravity":
 		return IsAntigravityModelBlocked(connectionID, model)
 	case "codex":
@@ -1410,7 +1562,7 @@ func canonicalLockModel(provider, model string) string {
 	if model == "" {
 		return ""
 	}
-	if provider == "antigravity" {
+	if providers.ResolveAlias(provider) == "antigravity" {
 		return translator.NormalizeAntigravityModel(model)
 	}
 	return model

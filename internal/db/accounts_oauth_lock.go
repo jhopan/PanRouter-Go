@@ -127,6 +127,7 @@ func ConnectionBlockedUntilAt(rawData string, now time.Time) (time.Time, bool) {
 		"accountLockedUntil",
 		"quotaExhaustedUntil",
 		"bannedUntil",
+		modelLockAllKey,
 	} {
 		until, ok := readTimestampField(raw, key)
 		if !ok || !until.After(now) {
@@ -137,6 +138,9 @@ func ConnectionBlockedUntilAt(rawData string, now time.Time) (time.Time, bool) {
 		}
 	}
 	if earliest.IsZero() {
+		if until, _, banned := ConnectionBannedUntilAt(rawData, now); banned {
+			return until, true
+		}
 		return time.Time{}, false
 	}
 	return earliest, true
@@ -155,12 +159,53 @@ func ConnectionBannedUntilAt(rawData string, now time.Time) (time.Time, string, 
 	if !ok {
 		return time.Time{}, "", false
 	}
-	until, ok := readTimestampField(raw, "bannedUntil")
-	if !ok || !until.After(now) {
-		return time.Time{}, "", false
+	if until, hasStamp := readTimestampField(raw, "bannedUntil"); hasStamp {
+		if !until.After(now) {
+			return time.Time{}, "", false
+		}
+		reason, _ := raw["banReason"].(string)
+		return until, reason, true
 	}
-	reason, _ := raw["banReason"].(string)
-	return until, reason, true
+	// Legacy rows written before bannedUntil existed carry only testStatus and
+	// lastError; keep them out of rotation until an operator clears or probes them.
+	if legacyBanReason, banned := legacyBannedFromError(raw); banned {
+		return now.Add(providers.BannedAccountCooldown), legacyBanReason, true
+	}
+	return time.Time{}, "", false
+}
+
+func legacyBannedFromError(raw map[string]any) (string, bool) {
+	status, _ := raw["testStatus"].(string)
+	if status == providers.StatusActive || status == "success" {
+		return "", false
+	}
+	errText := connectionLastErrorText(raw)
+	if errText == "" {
+		return "", false
+	}
+	lower := strings.ToLower(errText)
+	for _, marker := range []string{
+		"banned by the provider",
+		"11140",
+		"unusual activity",
+		"restricted due to",
+		"账号存在异常行为",
+		"帳號存在異常行為",
+		"disabled in this account",
+		"account suspended",
+		"account has been suspended",
+		"account has been disabled",
+		"account has been deactivated",
+		"account_deactivated",
+	} {
+		if strings.Contains(lower, marker) {
+			return errText, true
+		}
+	}
+	if strings.Contains(lower, "tos_violation") && strings.Contains(lower, "cloudcode-pa") {
+		return errText, true
+	}
+	return "", false
 }
 
 // ConnectionAccountLockUntil reads the account-ban lockout timestamp a

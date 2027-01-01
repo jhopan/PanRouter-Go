@@ -140,3 +140,35 @@ func TestPingDoesNotBypassParkedDeadGrant(t *testing.T) {
 		t.Errorf("parked connection hit %d times, want 0", got)
 	}
 }
+
+// A provider-banned account must stay ineligible even under a probe: the
+// upstream already restricted it and re-dialling repeats the automation signal.
+func TestPingDoesNotBypassBannedAccount(t *testing.T) {
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+
+	if _, err := database.Exec(`DELETE FROM providerConnections WHERE id IN ('conn-1', 'conn-2')`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+	var hits atomic.Int32
+	banned := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, `{"code":11140,"msg":"request illegal"}`, http.StatusForbidden)
+	}))
+	defer banned.Close()
+
+	seedConnDB(t, database, "deepseek", "conn-banned", "sk-banned", banned.URL)
+	parkedData := `{"apiKey":"sk-banned","baseUrl":"` + banned.URL + `","bannedUntil":"2099-01-01T00:00:00Z","banReason":"403"}`
+	if _, err := database.Exec(`UPDATE providerConnections SET data = ? WHERE id = 'conn-banned'`, parkedData); err != nil {
+		t.Fatalf("park connection: %v", err)
+	}
+
+	h := NewChatHandler(db.NewRepo(database))
+	body := []byte(`{"model":"deepseek-chat","messages":[{"role":"user","content":"hi"}]}`)
+	if err := h.PingConnection(handlerutil.WithProbeContext(context.Background()), "deepseek", "deepseek-chat", "conn-banned", body); err == nil {
+		t.Fatal("PingConnection must refuse a provider-banned account")
+	}
+	if got := hits.Load(); got != 0 {
+		t.Errorf("banned connection hit %d times, want 0", got)
+	}
+}

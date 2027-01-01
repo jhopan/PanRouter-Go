@@ -161,6 +161,11 @@ var ErrorRules = []ErrorRule{
 	{Provider: "codebuddy-intl", Text: "restricted due to", Banned: true},
 	{Provider: "codebuddy-intl", Text: "账号存在异常行为", Banned: true},
 	{Provider: "codebuddy-intl", Text: "帳號存在異常行為", Banned: true},
+	{Provider: "codebuddy-cn", Text: "11140", Banned: true},
+	{Provider: "codebuddy-cn", Text: "unusual activity", Banned: true},
+	{Provider: "codebuddy-cn", Text: "restricted due to", Banned: true},
+	{Provider: "codebuddy-cn", Text: "账号存在异常行为", Banned: true},
+	{Provider: "codebuddy-cn", Text: "帳號存在異常行為", Banned: true},
 	// 11128 "request illegal" is channel verification refusing the REQUEST: the
 	// account is fine, the shape is not. Escalating a backoff on it parked a
 	// healthy account for 1800s, so the verdict is fatal — surfaced, never locked.
@@ -195,6 +200,13 @@ var ErrorRules = []ErrorRule{
 	// genuine per-minute burst. The spent-quota wording is what tells them apart, so
 	// its row must come first.
 	{Provider: "agnes", Text: "used up today", CooldownMs: QuotaExhaustedCooldownMs, Quota: true},
+	// Agnes free-user per-relay rate limit (distinct from daily quota and generic
+	// 429 burst). Fixed 15-minute cooldown matching the WARP relay cooldown service.
+	{Provider: "agnes", Text: "rate limit for free users", CooldownMs: 15 * 60 * 1000},
+	{Provider: "agnes", Text: "free_user_rate_limit", CooldownMs: 15 * 60 * 1000},
+	// Agnes 20 RPM burst throttle stays a flat 5s cooldown (no multi-minute escalation).
+	{Provider: "agnes", Text: "rate limit", CooldownMs: cooldownShort},
+	{Provider: "agnes", Text: "too many requests", CooldownMs: cooldownShort},
 
 	// ── MiniMax Code plan exhaustion (open-sse/config/errorConfig.js:120-129) ──
 	// "usage limit reached: insufficient balance (1008)" means the M Plan window or
@@ -281,17 +293,27 @@ var ErrorRules = []ErrorRule{
 	// forever. The generic 403 rule cannot tell them apart.
 	{Provider: "deepseek-web", Text: "refused this account", CooldownMs: cooldownBannedAccount},
 	{Provider: "deepseek-web", Text: "refused this address", CooldownMs: cooldownAddressRefused},
-	// Google permanently disables Antigravity OAuth accounts for ToS
-	// violations; nothing clears until the operator wins an appeal.
-	{Provider: "antigravity", Text: "disabled in this account for violation", CooldownMs: cooldownBannedAccount},
-	// A suspended/deactivated Google account is a ban too; keep the same
-	// account-level cooldown so the dashboard's Banned tab catches it and the
-	// router does not re-dial it on the generic 403 schedule.
-	{Provider: "antigravity", Text: "account suspended", CooldownMs: cooldownBannedAccount},
-	{Provider: "antigravity", Text: "account has been suspended", CooldownMs: cooldownBannedAccount},
-	{Provider: "antigravity", Text: "account has been disabled", CooldownMs: cooldownBannedAccount},
-	{Provider: "antigravity", Text: "account has been deactivated", CooldownMs: cooldownBannedAccount},
-	{Provider: "antigravity", Text: "account_deactivated", CooldownMs: cooldownBannedAccount},
+	// Google permanently disables Antigravity / Gemini OAuth accounts for ToS
+	// violations or account suspension; park for BannedAccountCooldown so
+	// forceFallback and rotation never re-dial them.
+	{Provider: "antigravity", Text: "disabled in this account for violation", Banned: true},
+	{Provider: "antigravity", Text: "account suspended", Banned: true},
+	{Provider: "antigravity", Text: "account has been suspended", Banned: true},
+	{Provider: "antigravity", Text: "account has been disabled", Banned: true},
+	{Provider: "antigravity", Text: "account has been deactivated", Banned: true},
+	{Provider: "antigravity", Text: "account_deactivated", Banned: true},
+	{Provider: "gemini", Text: "disabled in this account for violation", Banned: true},
+	{Provider: "gemini", Text: "account suspended", Banned: true},
+	{Provider: "gemini", Text: "account has been suspended", Banned: true},
+	{Provider: "gemini", Text: "account has been disabled", Banned: true},
+	{Provider: "gemini", Text: "account has been deactivated", Banned: true},
+	{Provider: "gemini", Text: "account_deactivated", Banned: true},
+	{Provider: "gemini-cli", Text: "disabled in this account for violation", Banned: true},
+	{Provider: "gemini-cli", Text: "account suspended", Banned: true},
+	{Provider: "gemini-cli", Text: "account has been suspended", Banned: true},
+	{Provider: "gemini-cli", Text: "account has been disabled", Banned: true},
+	{Provider: "gemini-cli", Text: "account has been deactivated", Banned: true},
+	{Provider: "gemini-cli", Text: "account_deactivated", Banned: true},
 	// Google Cloud Code verification gates (`VALIDATION_REQUIRED`,
 	// `RESTRICTED_AGE`): not a transient 2-minute 403, and retrying every two
 	// minutes keeps tripping the checkpoint (PanRouter errorConfig.js:147-148,
@@ -497,6 +519,40 @@ var quotaExhaustedPatterns = []string{
 	"frequency limit",
 }
 
+// IsAgnesFreeUserRateLimit reports whether an Agnes upstream failure is the
+// specific free-user rate-limit verdict ("rate limit for free users" /
+// "free_user_rate_limit"). Generic 429 bursts, daily quota exhaustion ("used up
+// today"), and other provider errors return false.
+func IsAgnesFreeUserRateLimit(provider string, status int, errorText string, body []byte) bool {
+	if ResolveAlias(provider) != "agnes" {
+		return false
+	}
+	if status != http.StatusTooManyRequests && status != http.StatusForbidden {
+		return false
+	}
+	combined := strings.TrimSpace(errorText)
+	if len(body) > 0 {
+		if combined == "" {
+			combined = string(body)
+		} else {
+			combined = combined + " " + string(body)
+		}
+	}
+	if combined == "" {
+		return false
+	}
+	if LooksLikeQuotaExhausted(combined) {
+		return false
+	}
+	cls := ClassifyErrorForProvider(status, combined, 0, "agnes")
+	if cls.Quota || cls.Banned || cls.Fatal {
+		return false
+	}
+	lower := strings.ToLower(combined)
+	return strings.Contains(lower, "rate limit for free users") ||
+		strings.Contains(lower, "free_user_rate_limit")
+}
+
 // LooksLikeQuotaExhausted reports whether an error body reads as a spent
 // credit/quota budget rather than a transient failure. Exposed so the
 // dashboard can classify stored errors (which predate any live request) with
@@ -558,9 +614,19 @@ var permanentFailurePatterns = []string{
 	"account suspended",
 	"account disabled",
 	"not found",
-	// Antigravity ToS bans never clear by waiting.
+	// Antigravity / Gemini ToS bans never clear by waiting.
 	"this service has been disabled in this account",
 	"tos_violation",
+	"account has been suspended",
+	"account has been disabled",
+	"account has been deactivated",
+	"account_deactivated",
+	// Provider-banned accounts (e.g. CodeBuddy 11140) never clear on a timer.
+	"banned by the provider",
+	"unusual activity",
+	"restricted due to",
+	"账号存在异常行为",
+	"帳號存在異常行為",
 }
 
 // LooksLikePermanentFailure reports whether an error means the credential is

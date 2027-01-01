@@ -120,8 +120,8 @@ func ForwardCodebuddyCN(w http.ResponseWriter, req *Request) error {
 					return fmt.Errorf("read codebuddy upstream body: %w", rerr)
 				}
 				data := append(head, rest...)
-				if isCodebuddyRateLimit(data) {
-					return proxy.UpstreamFailure(http.StatusTooManyRequests, "CodeBuddy frequency limit (6004)")
+				if cbErr := codebuddyBodyError(data); cbErr != nil {
+					return cbErr
 				}
 				return jsonResponse(req.Ctx, w, bytes.NewReader(data), req.TranslateResp, req.ResponseBuf)
 			}
@@ -137,10 +137,49 @@ func ForwardCodebuddyCN(w http.ResponseWriter, req *Request) error {
 	}
 	if converted, ok := sseToOpenAIJSON(data); ok {
 		data = converted
-	} else if isCodebuddyRateLimit(data) {
-		return proxy.UpstreamFailure(http.StatusTooManyRequests, "CodeBuddy frequency limit (6004)")
+	} else if cbErr := codebuddyBodyError(data); cbErr != nil {
+		return cbErr
 	}
 	return jsonResponse(req.Ctx, w, bytes.NewReader(data), req.TranslateResp, req.ResponseBuf)
+}
+
+// codebuddyBodyError turns a non-SSE HTTP 200 CodeBuddy error envelope into an
+// *UpstreamError carrying the original body so the classifier still sees codes
+// like 11140, 11128, 11115 and 6004 instead of an opaque 502 from
+// EmptyUpstreamError.
+func codebuddyBodyError(body []byte) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if isCodebuddyRateLimit(body) {
+		return &proxy.UpstreamError{StatusCode: http.StatusTooManyRequests, Body: body}
+	}
+	var parsed struct {
+		Code       int            `json:"code"`
+		Msg        string         `json:"msg"`
+		Message    string         `json:"message"`
+		DisplayMsg map[string]any `json:"displayMsg"`
+		Choices    []any          `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) > 0 {
+		return nil
+	}
+	if parsed.Code == 0 && parsed.Msg == "" && len(parsed.DisplayMsg) == 0 {
+		return nil
+	}
+	lower := strings.ToLower(string(body))
+	switch {
+	case parsed.Code == 11140 || parsed.Code == 11128 ||
+		strings.Contains(lower, "unusual activity") ||
+		strings.Contains(lower, "restricted due to") ||
+		strings.Contains(lower, "request illegal") ||
+		strings.Contains(lower, "账号存在异常行为") ||
+		strings.Contains(lower, "帳號存在異常行為"):
+		return &proxy.UpstreamError{StatusCode: http.StatusForbidden, Body: body}
+	case parsed.Code != 0:
+		return &proxy.UpstreamError{StatusCode: http.StatusBadRequest, Body: body}
+	}
+	return nil
 }
 
 func copyMap(m map[string]any) map[string]any {
@@ -162,8 +201,9 @@ func isCodebuddyRateLimit(body []byte) bool {
 		Error   struct {
 			Message string `json:"message"`
 		} `json:"error"`
+		Choices []any `json:"choices"`
 	}
-	if err := json.Unmarshal(body, &data); err != nil {
+	if err := json.Unmarshal(body, &data); err != nil || len(data.Choices) > 0 {
 		return false
 	}
 	msg := data.Msg

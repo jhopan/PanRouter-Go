@@ -104,6 +104,11 @@ func TestClassifyErrorForProvider_OtherProvidersStayRequestScoped(t *testing.T) 
 			t.Errorf("provider %q classified %+v, want request-scoped", provider, cls)
 		}
 	}
+	// codebuddy-cn still bans on explicit 11140 / unusual-activity verdicts.
+	cnBan := ClassifyErrorForProvider(403, `{"code":11140,"msg":"request illegal"}`, 0, "codebuddy-cn")
+	if !cnBan.Banned {
+		t.Errorf("codebuddy-cn 11140 classified %+v, want Banned=true", cnBan)
+	}
 	// The legacy signature has no provider context, so the scoped rules
 	// cannot fire there either.
 	if cls := ClassifyError(400, "request illegal", 0); cls.ShouldFallback || cls.Banned {

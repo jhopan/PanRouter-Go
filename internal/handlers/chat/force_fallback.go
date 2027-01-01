@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"os"
 	"strings"
 	"time"
@@ -54,11 +55,20 @@ func (h *ChatHandler) forceMinCooldownConnection(
 	now := time.Now()
 	var best *models.ProviderConnection
 	var bestUntil time.Time
+	agnesBlockPools := h.agnesBlockPoolMap(provider)
 	for _, c := range conns {
 		if c == nil || excludeSet[c.ID] || !codexAccountServesModel(c, model) {
 			continue
 		}
 		if isBlocked, _ := h.connectionModelBlockedUntil(c, provider, model); isBlocked {
+			continue
+		}
+		// A provider-banned account stays parked: forcing requests onto it
+		// repeats the automation pattern that earned the ban.
+		if _, _, banned := db.ConnectionBannedUntilAt(c.Data, now); banned {
+			continue
+		}
+		if _, cooling := h.agnesConnectionRelayCooldownUntilWithBlocks(context.Background(), provider, c, agnesBlockPools); cooling {
 			continue
 		}
 		// A reauth_required account is only terminal while its park is still

@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"panrouter/proxy/internal/db"
 	"panrouter/proxy/internal/handlerutil"
@@ -72,8 +73,16 @@ func (h *ChatHandler) allConnectionsLockedError(provider, model string) *upstrea
 		return nil
 	}
 	var earliest time.Time
+	var bannedEarliest time.Time
 	allLocked := true
+	now := time.Now()
 	for _, c := range conns {
+		if until, _, banned := db.ConnectionBannedUntilAt(c.Data, now); banned {
+			if bannedEarliest.IsZero() || until.Before(bannedEarliest) {
+				bannedEarliest = until
+			}
+			continue
+		}
 		blocked, lockUntil := h.connectionModelBlockedUntil(c, provider, model)
 		if !blocked {
 			allLocked = false
@@ -88,6 +97,9 @@ func (h *ChatHandler) allConnectionsLockedError(provider, model string) *upstrea
 	}
 	if !allLocked {
 		return nil
+	}
+	if earliest.IsZero() {
+		earliest = bannedEarliest
 	}
 
 	retryAfterSec := 0
@@ -161,8 +173,14 @@ func (h *ChatHandler) handleAccountFallback(
 	//
 	// Probes bypass this gate so a scheduled ping can test a locked account's
 	// actual reachability (upstream quotaAutoPing.js intent).
+	preflightWaited := false
 	if !handlerutil.IsProbeContext(ctx) && !h.Repo.IsProviderAvailable(provider, model) {
-		if retryErr := h.allConnectionsLockedError(provider, model); retryErr != nil {
+		if wait, ok := h.agnesPreFlightBurstWait(ctx, provider, model); ok {
+			if waitErr := sleepWithContext(ctx, wait+15*time.Millisecond); waitErr != nil {
+				return waitErr
+			}
+			preflightWaited = true
+		} else if retryErr := h.allConnectionsLockedError(provider, model); retryErr != nil {
 			return retryErr
 		}
 		// IsProviderAvailable returned false but we could not compute a lock
@@ -214,50 +232,38 @@ func (h *ChatHandler) handleAccountFallback(
 		return fmt.Errorf("no active connections for provider: %s", provider)
 	}
 
+	// Never rotate onto, record recency on, or dial provider-banned accounts.
+	now := time.Now()
+	unbanned := make([]*ProviderConnection, 0, len(allConns))
+	for _, c := range allConns {
+		if c == nil {
+			continue
+		}
+		if _, _, banned := db.ConnectionBannedUntilAt(c.Data, now); banned {
+			continue
+		}
+		unbanned = append(unbanned, c)
+	}
+	if len(unbanned) == 0 {
+		return fmt.Errorf("no available connections for provider: %s (all connections banned)", provider)
+	}
+	allConns = unbanned
+
+	isProbe := handlerutil.IsProbeContext(ctx)
+	var settings *db.SettingsData
 	var strat db.ProviderStrategy
 	affinityEligible := false
 	if h.Repo != nil {
-		if settings, sErr := h.Repo.GetSettings(); sErr == nil && settings != nil {
+		if loaded, sErr := h.Repo.GetSettings(); sErr == nil && loaded != nil {
+			settings = loaded
 			strat = connRotationStrategy(settings, provider)
 			affinityEligible = isAffinityEligibleStrategy(strat.RotateStrategy)
 		}
 	}
 
-	// Apply provider connection routing strategy (round-robin, sticky, random) or session affinity
-	if len(allConns) > 1 && strat.RotateStrategy != "" && strat.RotateStrategy != "none" {
-		sessionID := handlerutil.GetSessionID(ctx)
-		hasAffinity := false
-		if sessionID != "" && affinityEligible {
-			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
-				for idx, c := range allConns {
-					if c != nil && c.ID == boundID {
-						if idx > 0 {
-							bound := allConns[idx]
-							copy(allConns[1:idx+1], allConns[0:idx])
-							allConns[0] = bound
-						}
-						hasAffinity = true
-						break
-					}
-				}
-				if !hasAffinity {
-					h.getSessionAffinity().Evict(provider, model, sessionID)
-				}
-			}
-		}
-		if !hasAffinity {
-			effectiveStrat := strat
-			if sessionID != "" && affinityEligible {
-				effectiveStrat.StickyLimit = 1
-			}
-			allConns = h.applyConnectionStrategy(allConns, effectiveStrat)
-		}
-	}
-
-	var excludeIDs []string
-	// Pools already refused by an OpenCode free-tier gate in this turn. The
-	// resolver filters them out, so the retry walks to the next egress instead
-	// of burning a healthy account.
+	isAgnes := providers.ResolveAlias(provider) == "agnes"
+	// Pools already refused by an OpenCode free-tier gate or a failed/cooling
+	// Agnes WARP relay in this turn.
 	excludedPools := map[string]bool{}
 	var lastErr error
 	// CodeBuddy's prompt cache is bound to the ACCOUNT: when this request rotates
@@ -267,297 +273,547 @@ func (h *ChatHandler) handleAccountFallback(
 	// (upstream TRIM_ON_COLD_ACCOUNT; trimming again would keep eating history).
 	lastAttemptConnID := ""
 	coldTrimmed := false
-	for connIndex, c := range allConns {
-		// The last candidate cannot be rotated away from, so the ban pacing below
-		// must not delay an answer that is already going to fail.
-		lastConn := connIndex == len(allConns)-1
-		if slices.Contains(excludeIDs, c.ID) {
-			continue
-		}
-		// A Kiro account under its monthly cap refuses every model, so a request
-		// sent to it burns a round trip and a request from a hard monthly
-		// allowance to learn what the last 402 already said. The cap is
-		// remembered from the usage reading (or the 402 itself) and the account
-		// stays out of rotation until its reset — unless this IS the probe that
-		// is asking, in which case the answer is exactly what it came for.
-		if provider == "kiro" && !handlerutil.IsProbeContext(ctx) {
-			if skip, until, reason := ShouldSkipKiroAccount(c.ID); skip {
-				log.Debug("KIRO_QUOTA", "monthly cap reached — skip upstream",
-					"conn", c.ID, "reason", reason, "until", until.Format(time.RFC3339))
-				continue
-			}
-		}
-		// A MiniMax Code account whose plan or credit balance is spent refuses every
-		// model until it refills, so a request sent to it burns a real call to learn
-		// what the last refusal already said (upstream minimaxCapCache). The usage
-		// reading overwrites the block the moment the plan comes back.
-		if providers.IsMinimaxCodeLane(provider) && !handlerutil.IsProbeContext(ctx) {
-			if skip, until, reason := ShouldSkipMiniMaxAccount(c.ID); skip {
-				reset := "unknown"
-				if until != nil {
-					reset = until.Format(time.RFC3339)
-				}
-				log.Debug("minimax_cap", "plan exhausted — skip upstream",
-					"conn", c.ID, "reason", reason, "until", reset)
-				continue
-			}
-		}
-		connObj, connData, err := h.getBestConnectionWithContext(ctx, provider, c.ID, nil, model, excludedPools)
-		if err != nil || connObj == nil {
-			if lastErr == nil && err != nil {
-				lastErr = err
-			}
-			continue
-		}
-		apiKey := extractAPIKey(connData)
-		if apiKey == "" {
-			providerCfg, pErr := h.getProviderConfig(provider, connData)
-			switch {
-			case pErr == nil && providerCfg.DefaultAPIKey != "":
-				apiKey = providerCfg.DefaultAPIKey
-			case customJSONKeyOptional(connData):
-				// A custom JSON endpoint may be keyless by design: the node
-				// says so, and the connection carries no credential. Requiring
-				// one would make the node unusable through the fallback path.
-			default:
-				if lastErr == nil {
-					lastErr = fmt.Errorf("connection %s has no API key", connObj.ID)
-				}
-				continue
-			}
-		}
-		// connObj, not the loop candidate: a candidate in cooldown can resolve
-		// to a different account (force fallback), and the usage row, the logs
-		// and the exclusion below must all name the account that was dialled.
-		log.Debug("fallback", "connection", "conn", connObj.ID, "candidate", c.ID)
-		if provider == "codebuddy-intl" && !coldTrimmed && lastAttemptConnID != "" && lastAttemptConnID != connObj.ID {
-			if trimmed, changed := codebuddyColdAccountTrim(provider, model, body, lastAttemptConnID, connObj.ID); changed {
-				body = trimmed
-				coldTrimmed = true
-			}
-		}
-		lastAttemptConnID = connObj.ID
-		attemptStart := time.Now()
-		if err := h.tryForwardWithConnection(forwardRequestParams{
-			Ctx: ctx, W: w, Provider: provider, Model: model,
-			ConnectionID: connObj.ID, ConnName: connObjName(connObj), ConnEmail: connObjEmail(connObj),
-			ConnData: connData, Body: body, Attempts: attemptCount(ctx),
-			IsStream: isStream, TranslateResponse: translateResponse, Endpoint: endpoint,
-		}); err == nil {
-			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
-			if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
-				h.getSessionAffinity().Bind(provider, model, sessionID, connObj.ID)
-			}
-			return nil
-		} else {
-			lastErr = err
-			observ.IncFallback(provider, model, observ.FallbackReasonUpstreamError)
-			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 0, err, time.Since(attemptStart).Milliseconds())
-			var ue *upstreamError
-			if errors.As(lastErr, &ue) {
-				if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusForbidden {
-					if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" {
+	briefBurstRetried := preflightWaited
+
+	var directFallbackConn *ProviderConnection
+	var directFallbackData *ConnectionData
+
+	for pass := 0; pass < 2; pass++ {
+		blockPools := h.agnesBlockPoolMap(provider)
+		candidates := h.filterFallbackCandidatesWithBlocks(ctx, provider, model, unbanned, settings, isProbe, blockPools, excludedPools)
+		forceMode := len(candidates) == 0 && !isProbe && forceFallbackEnabled(settings)
+
+		if len(candidates) > 1 && strat.RotateStrategy != "" && strat.RotateStrategy != "none" {
+			sessionID := handlerutil.GetSessionID(ctx)
+			hasAffinity := false
+			if !isProbe && sessionID != "" && affinityEligible {
+				if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
+					for idx, c := range candidates {
+						if c != nil && c.ID == boundID {
+							if idx > 0 {
+								bound := candidates[idx]
+								copy(candidates[1:idx+1], candidates[0:idx])
+								candidates[0] = bound
+							}
+							hasAffinity = true
+							break
+						}
+					}
+					if !hasAffinity {
 						h.getSessionAffinity().Evict(provider, model, sessionID)
 					}
 				}
 			}
-		}
-		// A custom JSON business call is never replayed on the next account: the
-		// endpoint may already have performed its operation, and the doomed
-		// second call is the automation signature a business API bans on.
-		if isCustomJSONConn(connData) {
-			log.Info("fallback", "custom JSON failure is terminal, not rotating",
-				"provider", provider, "conn", connObj.ID, "error", lastErr)
-			return lastErr
+			if !hasAffinity {
+				effectiveStrat := strat
+				if sessionID != "" && affinityEligible {
+					effectiveStrat.StickyLimit = 1
+				}
+				candidates = h.applyConnectionStrategy(candidates, effectiveStrat)
+			}
 		}
 
-		// A node-state refusal (contract ended, lifetime quota spent) answers 403, which
-		// is a retryable status, so without this it would fall into the generic branch
-		// below and park the connection for two minutes on the model *and* on the
-		// account — for a fact about the node, not about the credential. The combo loops
-		// already intercept it before their writers; the single-provider path arrives
-		// here, through a pinned connection that skipped the selection-time check.
-		if _, refused := providerLimitRefusal(lastErr); refused {
-			log.Info("fallback", "provider node state, not locking the account",
-				"provider", provider, "model", model, "conn", connObj.ID)
-			excludeIDs = append(excludeIDs, connObj.ID)
-			continue
+		var excludeIDs []string
+		// When every non-banned account is in cooldown and forceFallback is enabled,
+		// let getBestConnectionWithContext select the soonest-to-reset account up to
+		// len(unbanned) times (empty pinned ID).
+		attemptLimit := len(candidates)
+		if forceMode {
+			attemptLimit = len(unbanned)
+		}
+		if attemptLimit == 0 {
+			if _, _, err := h.getBestConnectionWithContext(ctx, provider, "", excludeIDs, model, excludedPools); err != nil {
+				var agErr *agnesRelaysCooldownError
+				if errors.As(err, &agErr) {
+					return agnesCooldownUpstreamError(agErr.Until)
+				}
+				return err
+			}
+			return fmt.Errorf("no available connections for provider: %s", provider)
 		}
 
-		var ue *upstreamError
-		if errors.As(lastErr, &ue) && providers.IsModelDeprecation(ue.StatusCode, ue.Body) {
-			// A retired model fails on every account of this provider, so the
-			// remaining connections are skipped and the badge the operator
-			// needs is recorded before the client sees the 410 (#179). The
-			// lastErr still returns when every account is out, so a direct
-			// request keeps reporting the upstream's own body.
-			h.recordModelDeprecation(ctx, provider, model, connObj.ID, ue)
-			excludeIDs = append(excludeIDs, connObj.ID)
-			lastErr = ue
-			continue
-		}
-		if errors.As(lastErr, &ue) && providers.RetryableStatusCodes[ue.StatusCode] {
-			// A gateway fault (500–504) is about the upstream, not the
-			// credential: it earns the model a short cooldown badge and a lock
-			// on this account, so the next request does not re-dial an upstream
-			// that just failed in the same second.
-			if ue.StatusCode >= http.StatusInternalServerError {
-				h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
-			}
-			if handlerutil.IsProbeContext(ctx) {
-				excludeIDs = append(excludeIDs, connObj.ID)
-				continue
-			}
-			// A free-tier refusal says nothing about the account or the model:
-			// the gate is not serving this EGRESS at the moment. Exclude the
-			// pool that served the attempt and retry the same account through
-			// the next one; with every pool excluded the resolver stops
-			// binding a pool (errNoUsablePool) and the retry goes direct.
-			// Cooling the account down would mark it unhealthy over an egress
-			// verdict, so the cooldown stays untouched.
-			if isOpencodeFreeTierRefusal(provider, ue) {
-				if poolID := connData.ProxyPoolID; poolID != "" {
-					log.Warn("fallback", "opencode free-tier refusal, rotating proxy pool",
-						"conn", connObj.ID, "provider", provider, "model", model, "pool", poolID)
-					excludedPools[poolID] = true
+		for attemptIdx := range attemptLimit {
+			lastConn := attemptIdx == attemptLimit-1
+			pinnedCandidateID := ""
+			if !forceMode {
+				c := candidates[attemptIdx]
+				if slices.Contains(excludeIDs, c.ID) {
 					continue
 				}
-				log.Warn("fallback", "opencode free-tier refusal, not locking the account",
-					"conn", connObj.ID, "provider", provider, "model", model)
-				excludeIDs = append(excludeIDs, connObj.ID)
-				continue
-			}
-			// Extract error text from upstream body for classification
-			errorText := extractErrorText(ue.Body)
-			// Get current backoff level from this connection
-			currentBackoffLevel := h.Repo.GetConnectionBackoffLevel(connObj.ID)
-			// Classify error to get dynamic cooldown; provider-scoped rules
-			// key off the canonical provider the request routed to.
-			classification := providers.ClassifyErrorForProvider(ue.StatusCode, codebuddyClassificationText(provider, errorText, ue.Body), currentBackoffLevel, provider)
-			errMsg := errorText
-			if errMsg == "" {
-				errMsg = fmt.Sprintf("%d upstream error", ue.StatusCode)
-			}
-			// A fatal verdict is about the REQUEST, not the account: the provider
-			// refused this payload (a malformed request, a prompt past the model's
-			// context window) and nothing about the credential is wrong. Locking the
-			// account would park a healthy one, and rotating would lock every account
-			// in the pool for a request that can never succeed — an 18-account pool
-			// was walked that way on one oversized prompt (upstream chat.js returns
-			// immediately on `result.fatal === true`, before markAccountUnavailable).
-			if classification.Fatal {
-				log.Warn("fallback", "request-level refusal, not locking or rotating", append([]any{
-					"conn", connObj.ID, "provider", provider, "model", model,
-					"status", ue.StatusCode, "rejected", classification.RequestRejected,
-					"too_large", classification.RequestTooLarge, "message", errMsg,
-				}, connIdentityKV(connObj)...)...)
-				return lastErr
-			}
-			// A provider BAN is not a cooldown: there is no reset to wait for, and
-			// re-dialling the account is more of the automation pattern that earned
-			// the ban. Park it for the ban window, keep the rest of the pool in
-			// rotation — the ban says nothing about the other accounts, and stopping
-			// after a few of them failed a request the pool could still serve.
-			if classification.Banned {
-				until := time.Now().UTC().Add(providers.BannedAccountCooldown)
-				if banErr := h.Repo.LockConnectionBanned(connObj.ID, errMsg, until, ue.StatusCode); banErr != nil {
-					log.Warn("fallback", "record account ban failed", "conn", connObj.ID, "error", banErr)
+				if effPool := effectiveAgnesPoolForConn(c, blockPools); effPool != "" && excludedPools[effPool] {
+					continue
 				}
-				h.getSessionAffinity().EvictConnection(connObj.ID)
-				log.Warn("fallback", "account banned by the provider", append([]any{
-					"conn", connObj.ID, "provider", provider, "model", model,
-					"status", ue.StatusCode, "until", until.Format(time.RFC3339), "message", errMsg,
-				}, connIdentityKV(connObj)...)...)
-				excludeIDs = append(excludeIDs, connObj.ID)
-				// Space the rotation: the ban is what the provider does when the
-				// request pattern looks automated, and answering it by dialling the
-				// next account in the same millisecond is that pattern again
-				// (upstream ACCOUNT_ROTATION_DELAY_MS = 3000).
-				if !lastConn {
-					time.Sleep(accountRotationDelay)
-				}
-				continue
+				pinnedCandidateID = c.ID
 			}
-			// The plan refusal also marks the connection, so the NEXT request skips it
-			// before going upstream instead of rediscovering the same 429
-			// (upstream auth.js: markMiniMaxExhausted on the plan-exhaustion verdict).
-			if providers.IsMinimaxCodeLane(provider) && MinimaxPlanExhaustedVerdict(ue.StatusCode, errorText) {
-				var reset *time.Time
-				if wait, ok := retryAfterWait(ue); ok {
-					at := time.Now().UTC().Add(wait)
-					reset = &at
+
+			// Retry same account across proxy pools on OpenCode free-tier pool refusal.
+		poolLoop:
+			for range 16 {
+				connObj, connData, err := h.getBestConnectionWithContext(ctx, provider, pinnedCandidateID, excludeIDs, model, excludedPools)
+				if err != nil || connObj == nil {
+					var agErr *agnesRelaysCooldownError
+					if errors.As(err, &agErr) {
+						lastErr = agnesCooldownUpstreamError(agErr.Until)
+					} else if errors.Is(err, errNoUsablePool) {
+						// This connection's relay failed or entered cooldown in this turn;
+						// advance immediately to the next healthy relay block.
+						if lastErr == nil {
+							lastErr = err
+						}
+						break poolLoop
+					} else if lastErr == nil && err != nil {
+						lastErr = err
+					}
+					break
 				}
-				MarkMiniMaxExhausted(connObj.ID, reset)
-			}
-			cooldownSec := h.cooldownSecFor(connObj.ID, provider, ue, errorText, classification)
-			lockKey := canonicalLockModel(provider, model)
-			h.Repo.LockConnectionModel(connObj.ID, lockKey, cooldownSec, classification.NewBackoffLevel)
-			if lockKey != model {
-				_ = h.Repo.LockConnectionModel(connObj.ID, model, cooldownSec, classification.NewBackoffLevel)
-			}
-			// Account-scoped cooldown alongside the per-model locks, so the
-			// selector can skip this account before spending a request
-			// (upstream applyErrorState). Only lock if error is account-scoped,
-			// not model-scoped (e.g. 401 auth issues), so unrelated models stay available.
-			if isAntigravityFingerprintRefusal(provider, errorText, ue) || (!isAntigravityAccountQuotaRefusal(provider, model, ue, errorText, classification) && isModelScopedError(ue.StatusCode, errorText, model, ue.Body)) {
-				if recErr := h.Repo.RecordConnectionScopedError(connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
-					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
-				}
-			} else {
-				until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
-				// A spent budget is parked as a quota: upstream records the window
-				// the provider named in quotaExhaustedUntil, which is what the
-				// dashboard's cooldown readout and the router's quota state read.
-				// Every other account-scoped refusal keeps the generic cooldown.
-				// Both writes take the same deadline, so the park and the lock can
-				// never name different dates.
-				if !h.parkQuotaExhausted(connObj.ID, ue, provider, errorText, classification, until) {
-					if lockErr := h.Repo.LockConnectionRateLimit(connObj.ID, until, classification.NewBackoffLevel, ue.StatusCode, errorText); lockErr != nil {
-						log.Warn("fallback", "rate limit lock failed", "conn", connObj.ID, "error", lockErr)
+				apiKey := extractAPIKey(connData)
+				if apiKey == "" {
+					providerCfg, pErr := h.getProviderConfig(provider, connData)
+					switch {
+					case pErr == nil && providerCfg.DefaultAPIKey != "":
+						apiKey = providerCfg.DefaultAPIKey
+					case customJSONKeyOptional(connData):
+						// A custom JSON endpoint may be keyless by design: the node
+						// says so, and the connection carries no credential. Requiring
+						// one would make the node unusable through the fallback path.
+					default:
+						if lastErr == nil {
+							lastErr = fmt.Errorf("connection %s has no API key", connObj.ID)
+						}
+						excludeIDs = append(excludeIDs, connObj.ID)
+						break poolLoop
 					}
 				}
-				h.getSessionAffinity().EvictConnection(connObj.ID)
-			}
-			// A verification gate (VALIDATION_REQUIRED / RESTRICTED_AGE) is a
-			// property of the account, not a transient throttle: record it as an
-			// error with the verification reason so the dashboard's Error tab
-			// shows the account without another quota refresh.
-			if reason, validationURL := antigravityVerificationGate(provider, ue, errorText); reason != "" {
-				until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
-				RecordAntigravityEligibility(connObj.ID, &AntigravityEligibility{ReasonCode: reason, ValidationURL: validationURL})
-				if markErr := h.Repo.MarkConnectionVerificationRequired(connObj.ID, reason, "Verification required ("+reason+")", validationURL, until); markErr != nil {
-					log.Warn("fallback", "mark verification required failed", "conn", connObj.ID, "error", markErr)
+				log.Debug("fallback", "connection", "conn", connObj.ID, "candidate", pinnedCandidateID)
+				if provider == "codebuddy-intl" && !coldTrimmed && lastAttemptConnID != "" && lastAttemptConnID != connObj.ID {
+					if trimmed, changed := codebuddyColdAccountTrim(provider, model, body, lastAttemptConnID, connObj.ID); changed {
+						body = trimmed
+						coldTrimmed = true
+					}
 				}
-			}
-			// The reset instant belongs in the line, not just the duration: "locked
-			// for 406715s" leaves the operator working out whether that is a month
-			// or a year (upstream prints `until <iso>` next to the seconds).
-			log.Warn("fallback", "connection locked", append([]any{
-				"conn", connObj.ID, "provider", provider, "model", model,
-				"lockKey", lockKey, "status", ue.StatusCode, "cooldown_s", cooldownSec,
-				"until", time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second).Format(time.RFC3339),
-			}, connIdentityKV(connObj)...)...)
-			if stopsRotationOnRateLimit(provider, ue) {
-				log.Warn("fallback", "rate limit stops the rotation",
-					"provider", provider, "conn", connObj.ID, "model", model, "status", ue.StatusCode)
+				lastAttemptConnID = connObj.ID
+				attemptStart := time.Now()
+				if err := h.tryForwardWithConnection(forwardRequestParams{
+					Ctx: ctx, W: w, Provider: provider, Model: model,
+					ConnectionID: connObj.ID, ConnName: connObjName(connObj), ConnEmail: connObjEmail(connObj),
+					ConnData: connData, Body: body, Attempts: attemptCount(ctx),
+					IsStream: isStream, TranslateResponse: translateResponse, Endpoint: endpoint,
+				}); err == nil {
+					RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
+					if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
+						h.getSessionAffinity().Bind(provider, model, sessionID, connObj.ID)
+					}
+					return nil
+				} else {
+					lastErr = err
+					observ.IncFallback(provider, model, observ.FallbackReasonUpstreamError)
+					RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 0, err, time.Since(attemptStart).Milliseconds())
+					var ue *upstreamError
+					if errors.As(lastErr, &ue) {
+						if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusForbidden {
+							if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" {
+								h.getSessionAffinity().Evict(provider, model, sessionID)
+							}
+						}
+					}
+				}
+				// A custom JSON business call is never replayed on the next account: the
+				// endpoint may already have performed its operation, and the doomed
+				// second call is the automation signature a business API bans on.
+				if isCustomJSONConn(connData) {
+					log.Info("fallback", "custom JSON failure is terminal, not rotating",
+						"provider", provider, "conn", connObj.ID, "error", lastErr)
+					return lastErr
+				}
+
+				// A node-state refusal (contract ended, lifetime quota spent) answers 403, which
+				// is a retryable status, so without this it would fall into the generic branch
+				// below and park the connection for two minutes on the model *and* on the
+				// account — for a fact about the node, not about the credential.
+				if _, refused := providerLimitRefusal(lastErr); refused {
+					log.Info("fallback", "provider node state, not locking the account",
+						"provider", provider, "model", model, "conn", connObj.ID)
+					excludeIDs = append(excludeIDs, connObj.ID)
+					break
+				}
+
+				var ue *upstreamError
+				if errors.As(lastErr, &ue) && providers.IsModelDeprecation(ue.StatusCode, ue.Body) {
+					h.recordModelDeprecation(ctx, provider, model, connObj.ID, ue)
+					excludeIDs = append(excludeIDs, connObj.ID)
+					lastErr = ue
+					break
+				}
+				if errors.As(lastErr, &ue) && (providers.RetryableStatusCodes[ue.StatusCode] || (providers.IsCodeBuddyLane(provider) && ue.StatusCode == http.StatusBadRequest)) {
+					if ue.StatusCode >= http.StatusInternalServerError {
+						h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
+					}
+					if !isProbe && isOpencodeFreeTierRefusal(provider, ue) {
+						if poolID := connData.ProxyPoolID; poolID != "" {
+							log.Warn("fallback", "opencode free-tier refusal, rotating proxy pool",
+								"conn", connObj.ID, "provider", provider, "model", model, "pool", poolID)
+							excludedPools[poolID] = true
+							continue
+						}
+						log.Warn("fallback", "opencode free-tier refusal, not locking the account",
+							"conn", connObj.ID, "provider", provider, "model", model)
+						excludeIDs = append(excludeIDs, connObj.ID)
+						break
+					}
+					if !isProbe && providers.IsAgnesFreeUserRateLimit(provider, ue.StatusCode, extractErrorText(ue.Body), ue.Body) {
+						until, retryAfterSec, reported := h.reportAgnesFreeUserRateLimit(ctx, connData.ProxyPoolID)
+						if connData.ProxyPoolID != "" && (!until.IsZero() || reported) {
+							log.Warn("fallback", "agnes free_user_rate_limit on relay",
+								"conn", connObj.ID, "provider", provider, "model", model,
+								"pool", connData.ProxyPoolID, "retry_after_s", retryAfterSec, "reported", reported)
+							excludedPools[connData.ProxyPoolID] = true
+							if effectiveAgnesPoolForConn(connObj, blockPools) == "" {
+								if nextPool, poolErr := h.resolveProviderProxyPoolIDWithContext(ctx, provider, excludedPools); poolErr == nil && nextPool != "" {
+									continue
+								}
+							}
+							excludeIDs = append(excludeIDs, connObj.ID)
+							if !until.IsZero() {
+								lastErr = agnesCooldownUpstreamError(until)
+							}
+							break poolLoop
+						}
+					}
+					errorText := extractErrorText(ue.Body)
+					currentBackoffLevel := h.Repo.GetConnectionBackoffLevel(connObj.ID)
+					classification := providers.ClassifyErrorForProvider(ue.StatusCode, codebuddyClassificationText(provider, errorText, ue.Body), currentBackoffLevel, provider)
+					errMsg := errorText
+					if errMsg == "" {
+						errMsg = fmt.Sprintf("%d upstream error", ue.StatusCode)
+					}
+					if classification.Fatal {
+						log.Warn("fallback", "request-level refusal, not locking or rotating", append([]any{
+							"conn", connObj.ID, "provider", provider, "model", model,
+							"status", ue.StatusCode, "rejected", classification.RequestRejected,
+							"too_large", classification.RequestTooLarge, "message", errMsg,
+						}, connIdentityKV(connObj)...)...)
+						return lastErr
+					}
+					if classification.Banned {
+						until := time.Now().UTC().Add(providers.BannedAccountCooldown)
+						if banErr := h.Repo.LockConnectionBanned(connObj.ID, errMsg, until, ue.StatusCode); banErr != nil {
+							log.Warn("fallback", "record account ban failed", "conn", connObj.ID, "error", banErr)
+						}
+						h.getSessionAffinity().EvictConnection(connObj.ID)
+						log.Warn("fallback", "account banned by the provider", append([]any{
+							"conn", connObj.ID, "provider", provider, "model", model,
+							"status", ue.StatusCode, "until", until.Format(time.RFC3339), "message", errMsg,
+						}, connIdentityKV(connObj)...)...)
+						excludeIDs = append(excludeIDs, connObj.ID)
+						if !lastConn && !isProbe {
+							time.Sleep(accountRotationDelay)
+						}
+						break
+					}
+					if !classification.ShouldFallback {
+						return lastErr
+					}
+					if isProbe {
+						excludeIDs = append(excludeIDs, connObj.ID)
+						break
+					}
+					if providers.IsMinimaxCodeLane(provider) && MinimaxPlanExhaustedVerdict(ue.StatusCode, errorText) {
+						var reset *time.Time
+						if wait, ok := retryAfterWait(ue); ok {
+							at := time.Now().UTC().Add(wait)
+							reset = &at
+						}
+						MarkMiniMaxExhausted(connObj.ID, reset)
+					}
+					cooldownSec := h.cooldownSecFor(connObj.ID, provider, ue, errorText, classification)
+					lockKey := canonicalLockModel(provider, model)
+					h.Repo.LockConnectionModel(connObj.ID, lockKey, cooldownSec, classification.NewBackoffLevel)
+					if lockKey != model {
+						_ = h.Repo.LockConnectionModel(connObj.ID, model, cooldownSec, classification.NewBackoffLevel)
+					}
+					if isAntigravityFingerprintRefusal(provider, errorText, ue) || (!isAntigravityAccountQuotaRefusal(provider, model, ue, errorText, classification) && isModelScopedError(ue.StatusCode, errorText, model, ue.Body)) {
+						if recErr := h.Repo.RecordConnectionScopedError(connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
+							log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
+						}
+					} else {
+						until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
+						if !h.parkQuotaExhausted(connObj.ID, ue, provider, errorText, classification, until) {
+							if lockErr := h.Repo.LockConnectionRateLimit(connObj.ID, until, classification.NewBackoffLevel, ue.StatusCode, errorText); lockErr != nil {
+								log.Warn("fallback", "rate limit lock failed", "conn", connObj.ID, "error", lockErr)
+							}
+						}
+						h.getSessionAffinity().EvictConnection(connObj.ID)
+					}
+					if reason, validationURL := antigravityVerificationGate(provider, ue, errorText); reason != "" {
+						until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
+						RecordAntigravityEligibility(connObj.ID, &AntigravityEligibility{ReasonCode: reason, ValidationURL: validationURL})
+						if markErr := h.Repo.MarkConnectionVerificationRequired(connObj.ID, reason, "Verification required ("+reason+")", validationURL, until); markErr != nil {
+							log.Warn("fallback", "mark verification required failed", "conn", connObj.ID, "error", markErr)
+						}
+					}
+					log.Warn("fallback", "connection locked", append([]any{
+						"conn", connObj.ID, "provider", provider, "model", model,
+						"lockKey", lockKey, "status", ue.StatusCode, "cooldown_s", cooldownSec,
+						"until", time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second).Format(time.RFC3339),
+					}, connIdentityKV(connObj)...)...)
+					if stopsRotationOnRateLimit(provider, ue) {
+						log.Warn("fallback", "rate limit stops the rotation",
+							"provider", provider, "conn", connObj.ID, "model", model, "status", ue.StatusCode)
+						return lastErr
+					}
+					excludeIDs = append(excludeIDs, connObj.ID)
+					break
+				}
+				if isAgnes && !isProbe && connData != nil && connData.ProxyPoolID != "" && isProxyNetworkFailure(ctx, lastErr) {
+					failedPoolID := connData.ProxyPoolID
+					excludedPools[failedPoolID] = true
+					if directFallbackConn == nil && h.poolAllowsDirectFallback(failedPoolID, connData) {
+						copied := *connData
+						copied.ProxyPoolID = ""
+						copied.StrictProxy = false
+						directFallbackConn = connObj
+						directFallbackData = &copied
+					}
+					log.Warn("fallback", "agnes proxy unreachable, trying next healthy relay",
+						"conn", connObj.ID, "pool", failedPoolID, "error", lastErr)
+					if effectiveAgnesPoolForConn(connObj, blockPools) == "" {
+						if nextPool, poolErr := h.resolveProviderProxyPoolIDWithContext(ctx, provider, excludedPools); poolErr == nil && nextPool != "" {
+							continue
+						}
+					}
+					excludeIDs = append(excludeIDs, connObj.ID)
+					break poolLoop
+				}
+				if errors.As(lastErr, &ue) && ue.StatusCode >= http.StatusInternalServerError {
+					h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
+				}
 				return lastErr
 			}
-			excludeIDs = append(excludeIDs, connObj.ID)
-			continue
 		}
-		// A gateway fault (5xx) is not retried across accounts, but it is still
-		// a fact about the model's health right now: record the cooldown badge
-		// and lock the model so the next request does not re-dial an upstream
-		// that just failed.
-		if errors.As(lastErr, &ue) && ue.StatusCode >= http.StatusInternalServerError {
-			h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
+
+		// After every relay block failed with a proxy network error (not 429/cooldown),
+		// allow a single direct fallback attempt if the failed pool allows it (StrictProxy == false).
+		if isAgnes && !isProbe && directFallbackConn != nil && directFallbackData != nil && isProxyNetworkFailure(ctx, lastErr) {
+			log.Warn("fallback", "all Agnes relays unreachable, trying direct IP fallback",
+				"conn", directFallbackConn.ID, "strict_proxy", false)
+			attemptStart := time.Now()
+			if dErr := h.tryForwardWithConnection(forwardRequestParams{
+				Ctx: ctx, W: w, Provider: provider, Model: model,
+				ConnectionID: directFallbackConn.ID, ConnName: connObjName(directFallbackConn), ConnEmail: connObjEmail(directFallbackConn),
+				ConnData: directFallbackData, Body: body, Attempts: attemptCount(ctx),
+				IsStream: isStream, TranslateResponse: translateResponse, Endpoint: endpoint,
+			}); dErr == nil {
+				RecordAttemptFromContext(ctx, directFallbackConn.ID, connObjName(directFallbackConn), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
+				if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
+					h.getSessionAffinity().Bind(provider, model, sessionID, directFallbackConn.ID)
+				}
+				return nil
+			} else {
+				lastErr = dErr
+				RecordAttemptFromContext(ctx, directFallbackConn.ID, connObjName(directFallbackConn), provider, model, 0, dErr, time.Since(attemptStart).Milliseconds())
+			}
 		}
-		return lastErr
+
+		// Brief burst wait + 1x retry for Agnes when all accounts hit <=10s 429 bursts.
+		if isAgnes && !isProbe && !briefBurstRetried && isBriefAgnesBurstFailure(lastErr) {
+			if freshConns, fErr := h.Repo.GetProviderConnections(provider, true); fErr == nil && len(freshConns) > 0 {
+				freshUnbanned := make([]*ProviderConnection, 0, len(freshConns))
+				checkNow := time.Now()
+				for _, c := range freshConns {
+					if c == nil {
+						continue
+					}
+					if _, _, banned := db.ConnectionBannedUntilAt(c.Data, checkNow); banned {
+						continue
+					}
+					freshUnbanned = append(freshUnbanned, c)
+				}
+				if len(freshUnbanned) > 0 {
+					unbanned = freshUnbanned
+				}
+			}
+			if wait, ok := h.agnesShortestBurstWait(ctx, provider, model, unbanned, blockPools, excludedPools); ok {
+				wait += 15 * time.Millisecond
+				log.Info("fallback", "all Agnes accounts in brief burst cooldown, waiting before retry",
+					"model", model, "wait_ms", wait.Milliseconds())
+				if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
+					return waitErr
+				}
+				briefBurstRetried = true
+				directFallbackConn = nil
+				directFallbackData = nil
+				continue
+			}
+		}
+		break
 	}
 	if lastErr != nil {
 		return opencodeClosureError(provider, model, lastErr)
 	}
 	return fmt.Errorf("no available connections for provider: %s", provider)
+}
+
+// filterFallbackCandidates keeps only connections eligible for this request
+// while preserving the caller's DB priority ordering.
+func (h *ChatHandler) filterFallbackCandidates(
+	ctx context.Context,
+	provider string,
+	model string,
+	conns []*ProviderConnection,
+	settings *db.SettingsData,
+	isProbe bool,
+) []*ProviderConnection {
+	return h.filterFallbackCandidatesWithBlocks(ctx, provider, model, conns, settings, isProbe, h.agnesBlockPoolMap(provider), nil)
+}
+
+func (h *ChatHandler) filterFallbackCandidatesWithBlocks(
+	ctx context.Context,
+	provider string,
+	model string,
+	conns []*ProviderConnection,
+	settings *db.SettingsData,
+	isProbe bool,
+	blockPools map[string]string,
+	excludedPools map[string]bool,
+) []*ProviderConnection {
+	filtered := filterConnectionsForModel(provider, conns, model, settings)
+	filtered = filterConnectionsByEnabledModels(provider, filtered, model)
+	if len(filtered) == 0 {
+		return nil
+	}
+	if providers.ResolveAlias(provider) == "antigravity" {
+		h.revalidateAntigravitySkips(ctx, filtered, model)
+	}
+
+	now := time.Now()
+	eligible := make([]*ProviderConnection, 0, len(filtered))
+	for _, c := range filtered {
+		if c == nil {
+			continue
+		}
+		if db.ConnectionRequiresReauth(c.Data) {
+			if until, ok := db.ConnectionOAuthLockUntil(c.Data); ok && until.After(now) {
+				continue
+			}
+		}
+		if !isProbe {
+			if h.connectionModelBlocked(c, provider, model) {
+				continue
+			}
+			if until, ok := db.ConnectionBlockedUntil(c.Data); ok && until.After(now) {
+				continue
+			}
+			if effPool := effectiveAgnesPoolForConn(c, blockPools); effPool != "" && excludedPools != nil && excludedPools[effPool] {
+				continue
+			}
+			if _, cooling := h.agnesConnectionRelayCooldownUntilWithBlocks(ctx, provider, c, blockPools); cooling {
+				continue
+			}
+			if provider == "kiro" {
+				if skip, _, _ := ShouldSkipKiroAccount(c.ID); skip {
+					continue
+				}
+			}
+			if providers.IsMinimaxCodeLane(provider) {
+				if skip, _, _ := ShouldSkipMiniMaxAccount(c.ID); skip {
+					continue
+				}
+			}
+		}
+		eligible = append(eligible, c)
+	}
+	return eligible
+}
+
+func (h *ChatHandler) agnesPreFlightBurstWait(ctx context.Context, provider, model string) (time.Duration, bool) {
+	if h == nil || h.Repo == nil || providers.ResolveAlias(provider) != "agnes" {
+		return 0, false
+	}
+	conns, err := h.Repo.GetProviderConnections(provider, true)
+	if err != nil || len(conns) == 0 {
+		return 0, false
+	}
+	blockPools := h.agnesBlockPoolMap(provider)
+	return h.agnesShortestBurstWait(ctx, provider, model, conns, blockPools, nil)
+}
+
+func (h *ChatHandler) poolAllowsDirectFallback(poolID string, connData *ConnectionData) bool {
+	if connData != nil && connData.StrictProxy {
+		return false
+	}
+	if h == nil || h.Repo == nil || poolID == "" {
+		return false
+	}
+	pool, err := h.Repo.GetProxyPool(poolID)
+	if err != nil || pool == nil {
+		return false
+	}
+	return !pool.StrictProxy
+}
+
+func isProxyNetworkFailure(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ue *upstreamError
+	if errors.As(err, &ue) {
+		return false
+	}
+	if errors.Is(err, internalproxy.ErrStrictProxyRequired) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "proxy") ||
+		strings.Contains(msg, "connect") ||
+		strings.Contains(msg, "dial") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "refused") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "reset by peer")
+}
+
+func isBriefAgnesBurstFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ue *upstreamError
+	if !errors.As(err, &ue) {
+		return false
+	}
+	if ue.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	bodyLower := strings.ToLower(string(ue.Body))
+	if strings.Contains(bodyLower, "free_user_rate_limit") ||
+		strings.Contains(bodyLower, "rate limit for free users") ||
+		providers.LooksLikeQuotaExhausted(bodyLower) {
+		return false
+	}
+	return true
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // opencodeClosureError turns a free-tier refusal that survived the executor's

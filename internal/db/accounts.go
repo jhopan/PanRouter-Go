@@ -11,7 +11,10 @@ import (
 	"panrouter/proxy/internal/providers"
 )
 
-const modelLockPrefix = "modelLock_"
+const (
+	modelLockPrefix = "modelLock_"
+	modelLockAllKey = modelLockPrefix + "__all"
+)
 
 // modelLockDataKey builds the JSON key used to store a model lock in the
 // providerConnections.data blob. Matches Next.js flat field key format
@@ -281,9 +284,9 @@ func (r *Repo) ClearConnectionModelLocks(ctx context.Context, connID string) err
 }
 
 // ConnectionModelLockUntil reads the expiry timestamp of a modelLock_<model>
-// field directly from connection data without a DB round-trip, used by the
-// connection selector to populate cooldownUntil for Retry-After calculation.
-// Returns (zero, false) when no active lock exists.
+// (or account-wide modelLock___all) field directly from connection data without
+// a DB round-trip, used by the connection selector to populate cooldownUntil
+// for Retry-After calculation. Returns (zero, false) when no active lock exists.
 func ConnectionModelLockUntil(data, model string) (time.Time, bool) {
 	if data == "" || model == "" {
 		return time.Time{}, false
@@ -292,29 +295,26 @@ func ConnectionModelLockUntil(data, model string) (time.Time, bool) {
 	if err := json.Unmarshal([]byte(data), &raw); err != nil {
 		return time.Time{}, false
 	}
-	key := modelLockPrefix + model
-	val, ok := raw[key]
-	if !ok {
-		return time.Time{}, false
-	}
-	str, ok := val.(string)
-	if !ok || str == "" {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339, str)
-	if err != nil {
-		return time.Time{}, false
-	}
 	now := time.Now().UTC()
-	if !now.Before(t) {
-		return time.Time{}, false // lock has already expired
+	var earliest time.Time
+	for _, key := range []string{modelLockPrefix + model, modelLockAllKey} {
+		t, ok := readTimestampField(raw, key)
+		if !ok || !now.Before(t) {
+			continue
+		}
+		if earliest.IsZero() || t.Before(earliest) {
+			earliest = t
+		}
 	}
-	return t, true
+	if earliest.IsZero() {
+		return time.Time{}, false
+	}
+	return earliest, true
 }
 
 // IsConnectionModelLocked checks whether the given connection has an active
-// modelLock_<model> field in its data JSON blob. Returns true when the
-// timestamp is in the future.
+// modelLock_<model> or account-wide modelLock___all field in its data JSON
+// blob. Returns true when the timestamp is in the future.
 func (r *Repo) IsConnectionModelLocked(connID, model string) (bool, error) {
 	var rawData string
 	err := r.db.QueryRow("SELECT data FROM providerConnections WHERE id = ?", connID).Scan(&rawData)
@@ -330,20 +330,13 @@ func (r *Repo) IsConnectionModelLocked(connID, model string) (bool, error) {
 		return false, nil // malformed data — treat as unlocked
 	}
 
-	key := modelLockPrefix + model
-	val, ok := raw[key]
-	if !ok {
-		return false, nil
+	now := time.Now().UTC()
+	for _, key := range []string{modelLockPrefix + model, modelLockAllKey} {
+		if t, ok := readTimestampField(raw, key); ok && now.Before(t) {
+			return true, nil
+		}
 	}
-	str, ok := val.(string)
-	if !ok || str == "" {
-		return false, nil
-	}
-	t, err := time.Parse(time.RFC3339, str)
-	if err != nil {
-		return false, nil
-	}
-	return time.Now().UTC().Before(t), nil
+	return false, nil
 }
 
 // UnlockConnectionModel removes a per-connection model lock by setting
@@ -491,6 +484,9 @@ func (r *Repo) IsProviderAvailable(provider, model string) bool {
 		return true
 	}
 	for _, c := range conns {
+		if _, _, banned := ConnectionBannedUntil(c.Data); banned {
+			continue
+		}
 		locked, err := r.IsConnectionModelLocked(c.ID, model)
 		if err == nil && !locked {
 			return true

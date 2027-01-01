@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"panrouter/proxy/internal/models"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,120 @@ func (r *Repo) UpdateProviderConnection(id string, name string, priority *int, i
 		return fmt.Errorf("update provider connection %s: %w", id, err)
 	}
 	return nil
+}
+
+// BulkProxyAssignment maps one connection ID to a target proxy pool ID
+// (empty string unbinds the connection).
+type BulkProxyAssignment struct {
+	ID          string
+	ProxyPoolID string
+}
+
+// BulkUpdateConnectionsProxyPool updates proxyPoolId and
+// providerSpecificData.proxyPoolId across all given connections in one
+// transaction using a batched read (no N+1 SELECTs), preserving sealed
+// credentials and priority/name/isActive columns.
+func (r *Repo) BulkUpdateConnectionsProxyPool(assignments []BulkProxyAssignment) (int, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	deduped := make([]BulkProxyAssignment, 0, len(assignments))
+	pos := make(map[string]int, len(assignments))
+	for _, a := range assignments {
+		id := strings.TrimSpace(a.ID)
+		if id == "" {
+			continue
+		}
+		norm := BulkProxyAssignment{ID: id, ProxyPoolID: strings.TrimSpace(a.ProxyPoolID)}
+		if idx, exists := pos[id]; exists {
+			deduped[idx] = norm
+		} else {
+			pos[id] = len(deduped)
+			deduped = append(deduped, norm)
+		}
+	}
+	if len(deduped) == 0 {
+		return 0, nil
+	}
+
+	placeholders := strings.Repeat("?,", len(deduped))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(deduped))
+	for i, a := range deduped {
+		args[i] = a.ID
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin bulk proxy update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(
+		`SELECT id, data FROM providerConnections WHERE id IN (`+placeholders+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("query connections for bulk proxy update: %w", err)
+	}
+	existing := make(map[string]string, len(deduped))
+	for rows.Next() {
+		var id string
+		var data sql.NullString
+		if scanErr := rows.Scan(&id, &data); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan connection for bulk proxy update: %w", scanErr)
+		}
+		existing[id] = data.String
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate connections for bulk proxy update: %w", rowsErr)
+	}
+	_ = rows.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	updated := 0
+	for _, a := range deduped {
+		rawData, ok := existing[a.ID]
+		if !ok {
+			continue
+		}
+		dataMap := make(map[string]any)
+		if rawData != "" {
+			_ = json.Unmarshal([]byte(rawData), &dataMap)
+		}
+		if a.ProxyPoolID == "" {
+			delete(dataMap, "proxyPoolId")
+			if psd, hasPSD := dataMap["providerSpecificData"].(map[string]any); hasPSD && psd != nil {
+				delete(psd, "proxyPoolId")
+			}
+		} else {
+			dataMap["proxyPoolId"] = a.ProxyPoolID
+			psd, hasPSD := dataMap["providerSpecificData"].(map[string]any)
+			if !hasPSD || psd == nil {
+				psd = make(map[string]any)
+			}
+			psd["proxyPoolId"] = a.ProxyPoolID
+			dataMap["providerSpecificData"] = psd
+		}
+		encoded, marshalErr := json.Marshal(dataMap)
+		if marshalErr != nil {
+			return 0, fmt.Errorf("marshal connection %s data: %w", a.ID, marshalErr)
+		}
+		if _, execErr := tx.Exec(
+			`UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?`,
+			string(encoded), now, a.ID,
+		); execErr != nil {
+			return 0, fmt.Errorf("update connection %s proxy pool: %w", a.ID, execErr)
+		}
+		updated++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit bulk proxy update: %w", err)
+	}
+	return updated, nil
 }
 
 // UpdateConnectionData updates only the data payload and updatedAt.

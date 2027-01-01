@@ -9,6 +9,11 @@ const DISABLED_PHRASES = [
   'account has been disabled',
   'account has been deactivated',
   'account_deactivated',
+  'banned by the provider',
+  'unusual activity',
+  'restricted due to',
+  '账号存在异常行为',
+  '帳號存在異常行為',
 ]
 
 /** Hosts allowed as appeal / verification targets. */
@@ -16,10 +21,15 @@ const APPEAL_HOSTS = new Set(['forms.gle', 'accounts.google.com', 'docs.google.c
 
 /**
  * Classify a connection as banned from the same persisted signal the Go side
- * uses: a deactivation sentence, or tos_violation together with cloudcode-pa.
+ * uses: an active bannedUntil timestamp, a deactivation sentence, or
+ * tos_violation together with cloudcode-pa.
  * Never key on a bare tos_violation string.
  */
 export function isBannedConnection(conn: ProviderConnection): boolean {
+  if (conn.bannedUntil) {
+    const until = Date.parse(conn.bannedUntil)
+    if (Number.isFinite(until) && until > Date.now()) return true
+  }
   const err = (conn.lastError || '').toLowerCase()
   if (!err) return false
   if (DISABLED_PHRASES.some((phrase) => err.includes(phrase))) return true

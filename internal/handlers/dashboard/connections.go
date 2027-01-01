@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"panrouter/proxy/internal/connlimit"
+	"panrouter/proxy/internal/db"
 	"panrouter/proxy/internal/handlers/chat"
 	"panrouter/proxy/internal/handlerutil"
 	"panrouter/proxy/internal/log"
@@ -336,9 +337,10 @@ func sanitizeProviderConnection(c *models.ProviderConnection) map[string]any {
 		"errorCode", "expiresAt", "lastUsedAt", "consecutiveUseCount",
 		"globalPriority", "plan", "message",
 		// Operational (non-secret) state the dashboard renders: cooldown
-		// badges (⏱), quota/rate-limit panels, model assignment. Secret
-		// keys (apiKey/accessToken/refreshToken/authToken/...) stay dropped.
-		"backoffLevel", "rateLimitedUntil", "quotaExhaustedUntil", "rateLimit", "rateLimitsByModel",
+		// badges (⏱), quota/rate-limit panels, ban state, model assignment.
+		// Secret keys (apiKey/accessToken/refreshToken/authToken/...) stay dropped.
+		"backoffLevel", "rateLimitedUntil", "quotaExhaustedUntil", "bannedUntil", "banReason",
+		"rateLimit", "rateLimitsByModel",
 		"freebuffModel", "assignedModel", "freebucks", "allowPrivateNetworking",
 	} {
 		if v, ok := data[f]; ok && v != nil {
@@ -406,8 +408,13 @@ func sanitizeProviderConnection(c *models.ProviderConnection) map[string]any {
 	// counting a credit-exhausted account as connected.
 	lastError, _ := safe["lastError"].(string)
 	effective := providers.EffectiveStatusWithError(c.IsActive, fmt.Sprintf("%v", safe["testStatus"]), providers.HasActiveCooldown(c.Data), lastError)
+	effectivelyActive := providers.IsEffectivelyActiveWithError(c.IsActive, fmt.Sprintf("%v", safe["testStatus"]), providers.HasActiveCooldown(c.Data), lastError)
+	if _, _, banned := db.ConnectionBannedUntil(c.Data); banned && c.IsActive == 1 {
+		effective = providers.StatusUnavailable
+		effectivelyActive = false
+	}
 	safe["effectiveStatus"] = effective
-	safe["isEffectivelyActive"] = providers.IsEffectivelyActiveWithError(c.IsActive, fmt.Sprintf("%v", safe["testStatus"]), providers.HasActiveCooldown(c.Data), lastError)
+	safe["isEffectivelyActive"] = effectivelyActive
 	safe["statusVariant"] = providers.StatusVariant(c.IsActive, effective)
 	return safe
 }
@@ -953,6 +960,93 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 		"isActive":      isActive,
 		"mediaEnabled":  models.IsConnectionMediaActive(dataStr),
 		"isMediaActive": models.IsConnectionMediaActive(dataStr),
+	})
+}
+
+func normalizeBulkProxyPoolID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "__none__" {
+		return ""
+	}
+	return trimmed
+}
+
+// HandleBulkUpdateConnectionProxy handles POST /api/connections/bulk-proxy.
+// Accepts either:
+//   - {"connectionIds": ["c1","c2"], "proxyPoolId": "pool-a" | null}
+//   - {"assignments": [{"id": "c1", "proxyPoolId": "pool-a" | null}, ...]}
+func (h *DashboardHandler) HandleBulkUpdateConnectionProxy(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
+		return
+	}
+	var req struct {
+		ConnectionIDs []string `json:"connectionIds"`
+		ProxyPoolID   *string  `json:"proxyPoolId"`
+		Assignments   []struct {
+			ID          string  `json:"id"`
+			ProxyPoolID *string `json:"proxyPoolId"`
+		} `json:"assignments"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	var assignments []db.BulkProxyAssignment
+	if len(req.Assignments) > 0 {
+		assignments = make([]db.BulkProxyAssignment, 0, len(req.Assignments))
+		for _, a := range req.Assignments {
+			id := strings.TrimSpace(a.ID)
+			if id == "" {
+				continue
+			}
+			poolID := ""
+			if a.ProxyPoolID != nil {
+				poolID = normalizeBulkProxyPoolID(*a.ProxyPoolID)
+			}
+			assignments = append(assignments, db.BulkProxyAssignment{ID: id, ProxyPoolID: poolID})
+		}
+	} else if len(req.ConnectionIDs) > 0 {
+		poolID := ""
+		if req.ProxyPoolID != nil {
+			poolID = normalizeBulkProxyPoolID(*req.ProxyPoolID)
+		}
+		assignments = make([]db.BulkProxyAssignment, 0, len(req.ConnectionIDs))
+		for _, id := range req.ConnectionIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				assignments = append(assignments, db.BulkProxyAssignment{ID: trimmed, ProxyPoolID: poolID})
+			}
+		}
+	}
+
+	if len(assignments) == 0 {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "connectionIds or assignments must not be empty")
+		return
+	}
+
+	validatedPools := make(map[string]bool)
+	for _, a := range assignments {
+		if a.ProxyPoolID == "" || validatedPools[a.ProxyPoolID] {
+			continue
+		}
+		pool, pErr := h.Repo.GetProxyPool(a.ProxyPoolID)
+		if pErr != nil || pool == nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Proxy pool not found")
+			return
+		}
+		validatedPools[a.ProxyPoolID] = true
+	}
+
+	updated, err := h.Repo.BulkUpdateConnectionsProxyPool(assignments)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"updated": updated,
 	})
 }
 

@@ -3,6 +3,7 @@ package providers
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestClassifyError_CapacityExhausted(t *testing.T) {
@@ -166,22 +167,25 @@ func TestClassifyError_ImproperlyFormedRequestNoPark(t *testing.T) {
 }
 
 func TestClassifyError_AntigravityTOSBan(t *testing.T) {
+	wantBanMs := int(BannedAccountCooldown / time.Millisecond)
 	ban := ClassifyErrorForProvider(http.StatusForbidden, "This service has been disabled in this account for violation of Terms of Service.", 0, "antigravity")
-	if !ban.ShouldFallback {
-		t.Error("expected fallback for Antigravity ToS ban")
+	if !ban.ShouldFallback || !ban.Banned {
+		t.Errorf("expected ShouldFallback=true and Banned=true for Antigravity ToS ban, got %+v", ban)
 	}
-	if ban.CooldownMs != cooldownBannedAccount {
-		t.Errorf("ban cooldown = %dms, want %dms (24h)", ban.CooldownMs, cooldownBannedAccount)
+	if ban.CooldownMs != wantBanMs {
+		t.Errorf("ban cooldown = %dms, want %dms", ban.CooldownMs, wantBanMs)
 	}
-	for _, text := range []string{
-		"Your account has been suspended",
-		"Account suspended by Google",
-		"account has been disabled",
-		"account has been deactivated",
-	} {
-		cls := ClassifyErrorForProvider(http.StatusForbidden, text, 0, "antigravity")
-		if cls.CooldownMs != cooldownBannedAccount {
-			t.Errorf("%q cooldown = %dms, want %dms (24h)", text, cls.CooldownMs, cooldownBannedAccount)
+	for _, provider := range []string{"antigravity", "gemini", "gemini-cli"} {
+		for _, text := range []string{
+			"Your account has been suspended",
+			"Account suspended by Google",
+			"account has been disabled",
+			"account has been deactivated",
+		} {
+			cls := ClassifyErrorForProvider(http.StatusForbidden, text, 0, provider)
+			if !cls.Banned || cls.CooldownMs != wantBanMs {
+				t.Errorf("%s %q = %+v, want Banned=true CooldownMs=%d", provider, text, cls, wantBanMs)
+			}
 		}
 	}
 	// Bare tos_violation is not scoped to cloudcode-pa, so it does not earn
@@ -251,6 +255,76 @@ func TestClassifyError_AntigravityVerificationParks24h(t *testing.T) {
 			}
 			if cls.CooldownMs != tc.wantMs {
 				t.Errorf("CooldownMs = %d, want %d", cls.CooldownMs, tc.wantMs)
+			}
+		})
+	}
+}
+
+func TestIsAgnesFreeUserRateLimit(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		status   int
+		text     string
+		body     string
+		want     bool
+	}{
+		{
+			name:     "exact agnes free-user rate limit 429",
+			provider: "agnes",
+			status:   http.StatusTooManyRequests,
+			text:     "You have reached the rate limit for free users. Please try again later.",
+			want:     true,
+		},
+		{
+			name:     "agnes-ai alias free_user_rate_limit token",
+			provider: "agnes-ai",
+			status:   http.StatusTooManyRequests,
+			body:     `{"error":{"code":"free_user_rate_limit","message":"rate limit for free users"}}`,
+			want:     true,
+		},
+		{
+			name:     "rejects generic 429 burst",
+			provider: "agnes",
+			status:   http.StatusTooManyRequests,
+			text:     "Rate limit exceeded. Too many requests.",
+			want:     false,
+		},
+		{
+			name:     "rejects daily text quota exhaustion",
+			provider: "agnes",
+			status:   http.StatusTooManyRequests,
+			text:     "You have used up today's text quota and are now limited to 1 request every 3 minutes.",
+			want:     false,
+		},
+		{
+			name:     "rejects quota exhaustion even if body mentions free users",
+			provider: "agnes",
+			status:   http.StatusTooManyRequests,
+			text:     "Quota exceeded for free users: insufficient_quota",
+			want:     false,
+		},
+		{
+			name:     "rejects non-agnes providers",
+			provider: "openai",
+			status:   http.StatusTooManyRequests,
+			text:     "You have reached the rate limit for free users.",
+			want:     false,
+		},
+		{
+			name:     "rejects 500 error",
+			provider: "agnes",
+			status:   http.StatusInternalServerError,
+			text:     "rate limit for free users",
+			want:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := IsAgnesFreeUserRateLimit(tt.provider, tt.status, tt.text, []byte(tt.body))
+			if got != tt.want {
+				t.Errorf("IsAgnesFreeUserRateLimit(%q, %d) = %v, want %v", tt.provider, tt.status, got, tt.want)
 			}
 		})
 	}

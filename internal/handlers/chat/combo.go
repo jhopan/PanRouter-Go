@@ -1263,7 +1263,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if providers.RetryableStatusCodes[ue.StatusCode] || (providers.IsCodeBuddyLane(modelInfo.Provider) && ue.StatusCode == http.StatusBadRequest) {
 							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						if ue.StatusCode == http.StatusServiceUnavailable || ue.StatusCode == http.StatusBadGateway || ue.StatusCode == http.StatusGatewayTimeout {
@@ -1697,7 +1697,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if providers.RetryableStatusCodes[ue.StatusCode] || (providers.IsCodeBuddyLane(modelInfo.Provider) && ue.StatusCode == http.StatusBadRequest) {
 							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						if ue.StatusCode == http.StatusServiceUnavailable || ue.StatusCode == http.StatusBadGateway || ue.StatusCode == http.StatusGatewayTimeout {
@@ -1849,11 +1849,11 @@ func entryExcludes(excludeIDs, tried []string) []string {
 // connection is also appended to excludeIDs so the remaining combo models in
 // this request skip it instead of re-hitting the same quota bucket.
 func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]string, connID, provider, model string, ue *upstreamError) {
-	if handlerutil.IsProbeContext(ctx) {
-		*excludeIDs = append(*excludeIDs, connID)
-		return
-	}
+	isProbe := handlerutil.IsProbeContext(ctx)
 	if connID == "" {
+		if isProbe {
+			*excludeIDs = append(*excludeIDs, connID)
+		}
 		return
 	}
 	// Same contract as the single-provider failover loop: an OpenCode free-tier
@@ -1861,11 +1861,22 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 	// either would park a healthy account (and, for the 429 usage-limit shape,
 	// hide it behind a quota it does not own), so the connection is only
 	// excluded for the rest of this pass and the next combo entry is tried.
-	if isOpencodeFreeTierRefusal(provider, ue) {
+	if !isProbe && isOpencodeFreeTierRefusal(provider, ue) {
 		*excludeIDs = append(*excludeIDs, connID)
 		log.Warn("combo", "opencode free-tier refusal, not locking the account",
 			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 		return
+	}
+	if !isProbe && providers.IsAgnesFreeUserRateLimit(provider, ue.StatusCode, extractErrorText(ue.Body), ue.Body) {
+		poolID := h.effectiveConnectionPoolID(connID, provider)
+		until, retryAfterSec, reported := h.reportAgnesFreeUserRateLimit(ctx, poolID)
+		if poolID != "" && (!until.IsZero() || reported) {
+			*excludeIDs = append(*excludeIDs, connID)
+			log.Warn("combo", "agnes free_user_rate_limit on relay",
+				"provider", provider, "model", model, "conn", connID, "pool", poolID,
+				"retry_after_s", retryAfterSec, "reported", reported)
+			return
+		}
 	}
 	currentLevel := h.Repo.GetConnectionBackoffLevel(connID)
 	cls := providers.ClassifyErrorForProvider(ue.StatusCode, codebuddyClassificationText(provider, extractErrorText(ue.Body), ue.Body), currentLevel, provider)
@@ -1876,15 +1887,21 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 		log.Warn("combo", "request-level refusal, not locking", "conn", connID, "provider", provider, "model", model, "status", ue.StatusCode)
 		return
 	}
-	// A provider ban parks the account for the ban window and leaves the rest of
-	// the combo in play — the ban says nothing about the other members.
+	// A provider ban parks the account for the ban window (even during a probe)
+	// and leaves the rest of the combo in play — the ban says nothing about the
+	// other members.
 	if cls.Banned {
 		until := time.Now().UTC().Add(providers.BannedAccountCooldown)
 		if banErr := h.Repo.LockConnectionBanned(connID, extractErrorText(ue.Body), until, ue.StatusCode); banErr != nil {
 			log.Warn("combo", "record account ban failed", "conn", connID, "error", banErr)
 		}
+		h.getSessionAffinity().EvictConnection(connID)
 		*excludeIDs = append(*excludeIDs, connID)
 		log.Warn("combo", "account banned by the provider", "conn", connID, "provider", provider, "model", model, "until", until.Format(time.RFC3339))
+		return
+	}
+	if isProbe {
+		*excludeIDs = append(*excludeIDs, connID)
 		return
 	}
 	// Upstream parity (checkFallbackError): request-scoped 4xx (400/404/405/
@@ -1919,6 +1936,7 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 				log.Warn("combo", "rate limit lock failed", "conn", connID, "error", err)
 			}
 		}
+		h.getSessionAffinity().EvictConnection(connID)
 	}
 	*excludeIDs = append(*excludeIDs, connID)
 	log.Warn("combo", "locked on retryable error", "provider", provider, "model", model, "lockKey", lockKey, "conn", connID, "status", ue.StatusCode, "cooldown_s", cooldownSec)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"panrouter/proxy/internal/db"
+	"panrouter/proxy/internal/handlerutil"
 	"panrouter/proxy/internal/providers"
 )
 
@@ -160,5 +161,200 @@ func TestHandleAccountFallback_AccountBanParksAndKeepsRotating(t *testing.T) {
 	}
 	if wait := time.Until(until); wait < providers.BannedAccountCooldown-time.Minute {
 		t.Errorf("banned for %v, want the %v ban window", wait, providers.BannedAccountCooldown)
+	}
+}
+
+// TestProbeRecordsCodeBuddyBanAndSkipsOnNextProbe pins both halves of probe
+// handling for provider bans: a dashboard model test that discovers a 403 ban
+// records bannedUntil/testStatus without pacing delays, and any subsequent
+// probe skips the banned account instead of re-dialling it.
+func TestProbeRecordsCodeBuddyBanAndSkipsOnNextProbe(t *testing.T) {
+	var first, second atomic.Int32
+	upstreamA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		first.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":11140,"msg":"request illegal","displayMsg":{"en":"Your account has been restricted due to unusual activity"}}`))
+	}))
+	defer upstreamA.Close()
+	upstreamB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		second.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(codebuddyCompletionJSON))
+	}))
+	defer upstreamB.Close()
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	if _, err := database.Exec(`DELETE FROM providerConnections`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+	seedConnDB(t, database, "codebuddy-intl", "cb-probe-ban-a", "sk-a", upstreamA.URL)
+	seedConnDB(t, database, "codebuddy-intl", "cb-probe-ban-b", "sk-b", upstreamB.URL)
+
+	repo := db.NewRepo(database)
+	h := NewChatHandler(repo)
+	ctx := handlerutil.WithProbeContext(context.Background())
+	body := []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hi"}]}`)
+
+	if err := h.handleAccountFallback(ctx, httptest.NewRecorder(), "codebuddy-intl", "claude-opus-4-6", "", body, false, false, "/v1/chat/completions"); err != nil {
+		t.Fatalf("first probe failed: %v", err)
+	}
+	if first.Load() != 1 || second.Load() != 1 {
+		t.Fatalf("first probe hits = (%d, %d), want (1, 1)", first.Load(), second.Load())
+	}
+
+	var raw string
+	if qerr := database.QueryRow(`SELECT data FROM providerConnections WHERE id = 'cb-probe-ban-a'`).Scan(&raw); qerr != nil {
+		t.Fatalf("read connection data: %v", qerr)
+	}
+	if !strings.Contains(raw, "bannedUntil") || !strings.Contains(raw, `"errorCode":403`) {
+		t.Errorf("probe did not record provider ban on cb-probe-ban-a: %s", raw)
+	}
+
+	// Second probe must skip the already-banned account completely.
+	if err := h.handleAccountFallback(ctx, httptest.NewRecorder(), "codebuddy-intl", "claude-opus-4-6", "", body, false, false, "/v1/chat/completions"); err != nil {
+		t.Fatalf("second probe failed: %v", err)
+	}
+	if first.Load() != 1 {
+		t.Errorf("banned account was re-dialled by second probe (%d hits, want 1)", first.Load())
+	}
+	if second.Load() != 2 {
+		t.Errorf("healthy account hits = %d, want 2", second.Load())
+	}
+}
+
+// TestHandleAccountFallback_SkipsBannedEvenWithForceFallbackAndRotation pins the
+// reported bug: accounts 1-4 already marked banned (via bannedUntil, modelLock___all,
+// or legacy 11140 lastError) must not be selected by forceFallback or round-robin.
+func TestHandleAccountFallback_SkipsBannedEvenWithForceFallbackAndRotation(t *testing.T) {
+	var banned1, banned2, banned3, banned4, healthy5 atomic.Int32
+	mkBanned := func(c *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			c.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":11140,"msg":"request illegal"}`))
+		}))
+	}
+	srv1 := mkBanned(&banned1)
+	defer srv1.Close()
+	srv2 := mkBanned(&banned2)
+	defer srv2.Close()
+	srv3 := mkBanned(&banned3)
+	defer srv3.Close()
+	srv4 := mkBanned(&banned4)
+	defer srv4.Close()
+	srv5 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		healthy5.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(codebuddyCompletionJSON))
+	}))
+	defer srv5.Close()
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	if _, err := database.Exec(`DELETE FROM providerConnections`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+
+	future := time.Now().UTC().Add(20 * 24 * time.Hour).Format(time.RFC3339)
+	insertWithData := func(id string, prio int, data string) {
+		if _, err := database.Exec(
+			`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES (?, 'codebuddy-intl', 'apikey', ?, ?, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
+			id, id, prio, data,
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	insertWithData("cb-1", 1, `{"apiKey":"sk-1","baseUrl":"`+srv1.URL+`","bannedUntil":"`+future+`","banReason":"11140"}`)
+	insertWithData("cb-2", 2, `{"apiKey":"sk-2","baseUrl":"`+srv2.URL+`","modelLock___all":"`+future+`","testStatus":"unavailable"}`)
+	insertWithData("cb-3", 3, `{"apiKey":"sk-3","baseUrl":"`+srv3.URL+`","testStatus":"unavailable","lastError":{"status":403,"message":"Your account has been restricted due to unusual activity"}}`)
+	insertWithData("cb-4", 4, `{"apiKey":"sk-4","baseUrl":"`+srv4.URL+`","bannedUntil":"`+future+`","rateLimitedUntil":"`+future+`"}`)
+	insertWithData("cb-5", 5, `{"apiKey":"sk-5","baseUrl":"`+srv5.URL+`"}`)
+
+	repo := db.NewRepo(database)
+	if err := repo.SetProviderStrategy("codebuddy-intl", db.ProviderStrategy{
+		RotateStrategy: "round-robin",
+		StickyLimit:    1,
+	}); err != nil {
+		t.Fatalf("SetProviderStrategy: %v", err)
+	}
+	seedForceFallback(t, database)
+
+	h := NewChatHandler(repo)
+	body := []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hi"}]}`)
+	for range 3 {
+		rec := httptest.NewRecorder()
+		if err := h.handleAccountFallback(context.Background(), rec, "codebuddy-intl", "claude-opus-4-6", "", body, false, false, "/v1/chat/completions"); err != nil {
+			t.Fatalf("handleAccountFallback failed: %v", err)
+		}
+	}
+	if banned1.Load()+banned2.Load()+banned3.Load()+banned4.Load() != 0 {
+		t.Fatalf("banned accounts 1-4 were dialled (%d,%d,%d,%d), want all 0",
+			banned1.Load(), banned2.Load(), banned3.Load(), banned4.Load())
+	}
+	if healthy5.Load() != 3 {
+		t.Fatalf("healthy account 5 hit %d times, want 3", healthy5.Load())
+	}
+
+	// When every account is banned, forceFallback must still refuse rather than
+	// dialing accounts 1-4.
+	if _, err := database.Exec(`DELETE FROM providerConnections WHERE id = 'cb-5'`); err != nil {
+		t.Fatalf("delete cb-5: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	if err := h.handleAccountFallback(context.Background(), rec, "codebuddy-intl", "claude-opus-4-6", "", body, false, false, "/v1/chat/completions"); err == nil {
+		t.Fatal("expected error when all accounts are banned even with forceFallback=true")
+	}
+	if banned1.Load()+banned2.Load()+banned3.Load()+banned4.Load() != 0 {
+		t.Fatalf("banned accounts 1-4 were dialled when all banned (%d,%d,%d,%d), want all 0",
+			banned1.Load(), banned2.Load(), banned3.Load(), banned4.Load())
+	}
+}
+
+// TestHandleAccountFallback_CodeBuddy400BanParksAccount verifies that a 11140
+// ban returned on HTTP 400 (or wrapped in HTTP 200 JSON) still parks the
+// account as banned and routes to the next account.
+func TestHandleAccountFallback_CodeBuddy400BanParksAccount(t *testing.T) {
+	var first, second atomic.Int32
+	upstreamA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		first.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":11140,"msg":"request illegal","displayMsg":{"en":"Your account has been restricted due to unusual activity"}}`))
+	}))
+	defer upstreamA.Close()
+	upstreamB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		second.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(codebuddyCompletionJSON))
+	}))
+	defer upstreamB.Close()
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	if _, err := database.Exec(`DELETE FROM providerConnections`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+	seedConnDB(t, database, "codebuddy-intl", "cb-400-a", "sk-a", upstreamA.URL)
+	seedConnDB(t, database, "codebuddy-intl", "cb-400-b", "sk-b", upstreamB.URL)
+
+	repo := db.NewRepo(database)
+	h := NewChatHandler(repo)
+	ctx := handlerutil.WithProbeContext(context.Background())
+	body := []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hi"}]}`)
+
+	if err := h.handleAccountFallback(ctx, httptest.NewRecorder(), "codebuddy-intl", "claude-opus-4-6", "", body, false, false, "/v1/chat/completions"); err != nil {
+		t.Fatalf("handleAccountFallback: %v", err)
+	}
+	if first.Load() != 1 || second.Load() != 1 {
+		t.Fatalf("hits = (%d, %d), want (1, 1)", first.Load(), second.Load())
+	}
+	var raw string
+	if err := database.QueryRow(`SELECT data FROM providerConnections WHERE id = 'cb-400-a'`).Scan(&raw); err != nil {
+		t.Fatalf("read connection data: %v", err)
+	}
+	if _, _, banned := db.ConnectionBannedUntil(raw); !banned {
+		t.Errorf("400 11140 must record bannedUntil, got %s", raw)
 	}
 }
