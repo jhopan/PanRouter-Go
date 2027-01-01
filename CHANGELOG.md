@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.0.36] - 2027-01-01
+
+### fix(proxy-pools, routing): production bulk-proxy route, NULL status updates, and pool isolation hardening
+
+- **Bulk proxy assignment route was missing on the production router:** `POST /api/connections/bulk-proxy` and `/api/providers/bulk-proxy` existed only in the tests-only dashboard route table, so Apply Proxy on a real gateway always answered 404 and no pool badge ever appeared. Both routes are now registered in `SetupDashboardRoutes`, pinned by `TestSetupServerRouter_BulkProxyIsLive`.
+- **Proxy pool updates failed on NULL `testStatus`:** `UpdateProxyPool` and `SetProxyPoolStatus` scanned the nullable `testStatus` column into a plain string, so every edit of a pool row created by the shared database failed with 500. Both now scan `sql.NullString` and preserve NULL when untouched (`TestUpdateProxyPool_NullTestStatusStillUpdates`).
+- **Pool cache is per-Repo:** `GetProxyPool` cached rows in a package-level map keyed only by pool id, so two databases (tests or a second handle) sharing an id could serve each other's pool. The cache now lives on `Repo` like the rotation list, invalidated by every write (`TestGetProxyPool_CacheIsPerRepo`).
+- **Stale `urls` array replaced on URL edit:** `GetProxyPool` prefers `urls` over `proxyUrl`, so editing `proxyUrl` on a pool that still carried a `urls` array kept dialling the old address. Updating `proxyUrl` without an explicit `urls` update now drops the stale array (`TestUpdateProxyPool_ReplacesStaleURLsArray`).
+- **Pool creation keeps a `urls` array:** `POST /api/proxy-pools` declared `urls` but ignored it, creating a pool with no URL that rotation refused to select. All non-empty URLs are stored and `proxyUrl` is seeded from the first (`TestCreateProxyPool_HonorsURLsArray`).
+- **Provider scope enforced on provider-level pins:** a pool scoped to one provider (e.g. Agnes-only WARP relays) is no longer used by another provider through a saved provider-level `proxyPoolId` pin (`TestResolveProviderProxyPoolID_IgnoresPoolScopedToAnotherProvider`).
+
 ## [v1.0.35] - 2027-01-01
 
 ### fix(agnes, dashboard): account-priority WARP relay blocks, proxy pool priority, and detach delete
