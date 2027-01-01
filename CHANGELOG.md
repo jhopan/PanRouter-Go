@@ -1,5 +1,13 @@
 # Changelog
 
+## [v1.0.35] - 2027-01-01
+
+### fix(agnes, dashboard): account-priority WARP relay blocks, proxy pool priority, and detach delete
+
+- **Agnes WARP block assignment follows account priority number:** `agnesBlockPoolMap` now derives the 5-account relay block from each connection's priority (`1–5 → relay priority 1`, `6–10 → relay priority 2`, repeating), so banned/disabled/pinned accounts no longer shift later accounts into the wrong block.
+- **Proxy pool priority ordering:** Proxy Pools gained a `priority` field (`POST/PUT /api/proxy-pools`, form input, list badge, and list sorting). Active pool resolution and Agnes relay selection now order by `priority` ASC, then creation order.
+- **Detach & delete bound proxy pools:** `DELETE /api/proxy-pools/{id}?detach=true` atomically unbinds `proxyPoolId` / `providerSpecificData.proxyPoolId` from connections and clears provider strategy pins before deleting the pool. The dashboard now offers a second confirmation ("Release Connections & Delete Pool") on the 409 conflict instead of only warning.
+
 ## [v1.0.34] - 2027-01-01
 
 ### feat(routing, agnes, dashboard): ban filtering, Agnes WARP block routing, and bulk proxy tooling
