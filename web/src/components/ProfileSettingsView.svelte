@@ -6,6 +6,7 @@
     Key,
     Laptop,
     Loader2,
+    Lock,
     PanelLeft,
     RefreshCw,
     Save,
@@ -241,6 +242,12 @@
   let stickyRoundRobinLimit = $state(3)
   let comboStrategy = $state('first-model')
   let forceFallback = $state(false)
+  // Agnes WARP relay cooldown (:3210). The trigger token is write-only: the
+  // server never returns it, so the form only holds a fresh value to replace
+  // it with, or a clear request.
+  let agnesCooldownUrl = $state('')
+  let agnesTriggerTokenInput = $state('')
+  let clearAgnesTriggerToken = $state(false)
 
   // Feature Visibility: ids of the sidebar entries this deployment hides. The
   // entry list itself lives in web/src/lib/nav.ts, shared with the sidebar.
@@ -317,6 +324,9 @@
       if (typeof settings.stickyRoundRobinLimit === 'number') stickyRoundRobinLimit = settings.stickyRoundRobinLimit
       if (typeof settings.comboStrategy === 'string') comboStrategy = settings.comboStrategy
       if (typeof settings.forceFallback === 'boolean') forceFallback = settings.forceFallback
+      agnesCooldownUrl = typeof settings.agnesCooldownUrl === 'string' ? settings.agnesCooldownUrl : ''
+      agnesTriggerTokenInput = ''
+      clearAgnesTriggerToken = false
 
       // Global system prompt
       enableSystemPrompt = !!settings.systemPromptEnabled
@@ -357,6 +367,7 @@
         navOrder = normalizeNavOrder(s.navVisibility)
         if (s.comboStrategy) comboStrategy = String(s.comboStrategy)
         if (typeof s.forceFallback === 'boolean') forceFallback = s.forceFallback
+        if (typeof s.agnesCooldownUrl === 'string') agnesCooldownUrl = s.agnesCooldownUrl
         enableSystemPrompt = !!s.systemPromptEnabled
         if (typeof s.systemPromptPrefix === 'string') systemPromptPrefix = s.systemPromptPrefix
         if (typeof s.systemPromptSuffix === 'string') systemPromptSuffix = s.systemPromptSuffix
@@ -518,7 +529,7 @@
     isSavingSettings = true
     saveSuccess = false
     try {
-      await api.updateSettings({
+      const payload: Settings = {
         requireLogin,
         sessionTimeout,
         enableObservability,
@@ -546,7 +557,17 @@
         samlCert,
         samlLoginLabel,
         displayCurrency: currencySetting(),
-      })
+        agnesCooldownUrl: agnesCooldownUrl.trim(),
+      }
+      const agnesTok = agnesTriggerTokenInput.trim()
+      if (agnesTok) {
+        payload.agnesTriggerToken = agnesTok
+      } else if (clearAgnesTriggerToken) {
+        payload.agnesTriggerToken = ''
+      }
+      await api.updateSettings(payload)
+      agnesTriggerTokenInput = ''
+      clearAgnesTriggerToken = false
       // The arrangement is a localStorage preference, so it is written only once
       // the settings it was edited alongside have been kept.
       if (usagePanelsDirty()) saveUsagePanels()
@@ -1142,6 +1163,75 @@
           frees up first instead of failing. Requests can still be rejected upstream.
         </p>
 
+      </div>
+    </Card>
+
+    <!-- SECTION: Agnes WARP Relay Cooldown (:3210) -->
+    <Card padding="md" class="space-y-4 lg:col-span-2">
+      <div class="flex items-center justify-between pb-2 border-b border-border">
+        <div class="flex items-center gap-2">
+          <Lock class="w-4 h-4 text-brand-500" />
+          <h2 class="text-sm font-bold text-text-main">Agnes WARP Relay Cooldown (:3210)</h2>
+        </div>
+        <span
+          class="text-[10px] font-mono font-bold px-2 py-0.5 rounded border {settings.agnesTriggerTokenConfigured
+            ? 'bg-success/10 text-success border-success/20'
+            : 'bg-surface-2 text-text-muted border-border'}"
+        >
+          {settings.agnesTriggerTokenConfigured ? 'Token Configured' : 'Not Configured'}
+        </span>
+      </div>
+
+      <p class="text-[11px] text-text-muted">
+        Bearer secret for <code class="font-mono text-info">/v1/agnes/cooldown</code> on WARP relays.
+        Stored write-only; leave blank to keep the existing token.
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div class="space-y-1">
+          <label for="agnes-trigger-token" class="block font-semibold text-text-main">
+            Agnes Trigger Token (min 32 chars)
+          </label>
+          <input
+            id="agnes-trigger-token"
+            type="password"
+            autocomplete="off"
+            data-save-hint="off"
+            bind:value={agnesTriggerTokenInput}
+            disabled={clearAgnesTriggerToken}
+            placeholder={settings.agnesTriggerTokenConfigured
+              ? 'Saved — enter new token to replace'
+              : 'Paste AGNES_TRIGGER_TOKEN (or set via .env)'}
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border font-mono text-xs text-text-main focus:outline-none focus:border-brand-500 disabled:opacity-50"
+          />
+          {#if settings.agnesTriggerTokenConfigured}
+            <label class="flex items-center gap-2 text-[11px] text-text-muted cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                bind:checked={clearAgnesTriggerToken}
+                class="w-3.5 h-3.5 accent-brand-500 cursor-pointer"
+              />
+              <span>Clear saved database token</span>
+            </label>
+          {/if}
+        </div>
+
+        <div class="space-y-1">
+          <label for="agnes-cooldown-url" class="block font-semibold text-text-main">
+            Agnes Cooldown URL Override (optional)
+          </label>
+          <input
+            id="agnes-cooldown-url"
+            type="url"
+            data-save-hint="off"
+            bind:value={agnesCooldownUrl}
+            placeholder="Auto-derived http://<tailscale-ip>:3210"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border font-mono text-xs text-text-main focus:outline-none focus:border-brand-500"
+          />
+          <p class="text-[11px] text-text-subtle">
+            Leave empty to use each Agnes relay pool's Tailscale IP on port 3210.
+          </p>
+        </div>
       </div>
     </Card>
 
