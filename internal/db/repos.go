@@ -25,6 +25,11 @@ type Repo struct {
 	// belongs to one database: two Repos over different handles would otherwise
 	// read each other's pool list.
 	activePoolEntries atomic.Value // *[]activePoolEntry
+	// proxyPoolCache caches GetProxyPool rows by id. It lives on the Repo for
+	// the same reason activePoolEntries does: a package-level map keyed only by
+	// pool id served one database's pool to another Repo that happened to use
+	// the same id (tests, or a second handle). Every write below drops its entry.
+	proxyPoolCache sync.Map // map[string]*ProxyPool
 	// jbRules caches the resolved jailbreak configuration (exact bindings,
 	// presets, keyword and exclude rules) as one immutable snapshot, so a
 	// request resolves injection without querying or compiling anything.

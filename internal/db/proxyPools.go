@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -115,8 +114,6 @@ func IsEdgeRelayURL(rawURL string) bool {
 	return strings.HasSuffix(strings.ToLower(u.Path), "/.netlify/functions/relay")
 }
 
-var proxyPoolCache sync.Map // map[string]*ProxyPool
-
 // invalidateActivePoolIDs drops this Repo's rotation candidate cache. It
 // stores a typed nil pointer rather than a nil slice: a nil slice asserts to
 // []string successfully, which would leave the cache permanently empty.
@@ -127,7 +124,7 @@ func (r *Repo) invalidateActivePoolIDs() {
 // GetProxyPool reads a proxy pool from the proxyPools table.
 func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	var data string
-	var isActive int
+	var isActive sql.NullInt64
 	err := r.db.QueryRow(
 		`SELECT data, isActive FROM proxyPools WHERE id = ?`, poolID,
 	).Scan(&data, &isActive)
@@ -142,7 +139,7 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 
 	pool := &ProxyPool{
 		ID:       poolID,
-		IsActive: isActive == 1,
+		IsActive: isActive.Int64 == 1,
 		Name:     handlerutil.GetString(raw, "name"),
 		Strategy: handlerutil.GetString(raw, "strategy"),
 	}
@@ -179,7 +176,7 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	wrapped, ciphertext := r.proxyPoolSecretPair(poolID)
 	pool.RelayToken = r.openProxyPoolToken(raw, wrapped, ciphertext)
 
-	if cached, ok := proxyPoolCache.Load(poolID); ok {
+	if cached, ok := r.proxyPoolCache.Load(poolID); ok {
 		if pool, ok := cached.(*ProxyPool); ok {
 			return pool, nil
 		}
@@ -187,7 +184,7 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	// Store the freshly-read pool. If another goroutine won the race, return
 	// its value instead of overwriting — never mutate a value in the cache,
 	// since concurrent readers use it lock-free via NextURL.
-	actual, _ := proxyPoolCache.LoadOrStore(poolID, pool)
+	actual, _ := r.proxyPoolCache.LoadOrStore(poolID, pool)
 	if pool, ok := actual.(*ProxyPool); ok {
 		return pool, nil
 	}
@@ -207,15 +204,16 @@ func (p *ProxyPool) NextURL() string {
 // deploy-type pools. Field order matches what the Next.js dashboard writes so
 // the shared DB stays byte-compatible.
 type ProxyPoolData struct {
-	Name          string  `json:"name"`
-	ProxyURL      string  `json:"proxyUrl"`
-	NoProxy       string  `json:"noProxy"`
-	Type          string  `json:"type"`
-	StrictProxy   bool    `json:"strictProxy"`
-	Priority      int     `json:"priority,omitzero"`
-	ProviderScope string  `json:"providerScope,omitempty"`
-	LastTestedAt  *string `json:"lastTestedAt"`
-	LastError     *string `json:"lastError"`
+	Name          string   `json:"name"`
+	ProxyURL      string   `json:"proxyUrl"`
+	URLs          []string `json:"urls,omitempty"`
+	NoProxy       string   `json:"noProxy"`
+	Type          string   `json:"type"`
+	StrictProxy   bool     `json:"strictProxy"`
+	Priority      int      `json:"priority,omitzero"`
+	ProviderScope string   `json:"providerScope,omitempty"`
+	LastTestedAt  *string  `json:"lastTestedAt"`
+	LastError     *string  `json:"lastError"`
 	// RelayToken is write-only: sealed into the proxyPools token columns (or
 	// legacy plaintext when the vault is disabled) and never marshaled here.
 	RelayToken string `json:"-"`
@@ -283,6 +281,9 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 		"lastError":     nil,
 		"createdAt":     now,
 		"updatedAt":     now,
+	}
+	if len(d.URLs) > 0 {
+		out["urls"] = d.URLs
 	}
 	if d.ProviderScope != "" {
 		out["providerScope"] = d.ProviderScope
@@ -494,7 +495,7 @@ func IsProxyPoolRotation(s string) bool {
 // DeleteProxyPool removes a proxy pool by id.
 func (r *Repo) DeleteProxyPool(id string) error {
 	_, err := r.db.Exec(`DELETE FROM proxyPools WHERE id = ?`, id)
-	proxyPoolCache.Delete(id)
+	r.proxyPoolCache.Delete(id)
 	r.invalidateActivePoolIDs()
 	return err
 }
@@ -595,7 +596,10 @@ func (r *Repo) DetachProxyPool(id string) (int, error) {
 func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 	var dataStr string
 	var isActive int
-	var testStatus string
+	// testStatus is nullable in the shared schema (see ListProxyPools): a pool
+	// that was never probed by this dashboard carries NULL, and scanning it
+	// into a plain string failed every update with a 500.
+	var testStatus sql.NullString
 	err := r.db.QueryRow(`SELECT data, isActive, testStatus FROM proxyPools WHERE id = ?`, id).Scan(&dataStr, &isActive, &testStatus)
 	if err != nil {
 		return err
@@ -619,7 +623,7 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 			}
 		case "testStatus":
 			if s, ok := v.(string); ok {
-				testStatus = s
+				testStatus = sql.NullString{String: s, Valid: true}
 			}
 		case "relayToken":
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
@@ -665,6 +669,15 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 			}
 		}
 	}
+	// GetProxyPool prefers the urls array over proxyUrl. Editing the URL of a
+	// pool that came from the shared dashboard with a urls array would write
+	// proxyUrl beside the stale array and every request would keep dialling the
+	// old address. An explicit urls update in the same payload is kept.
+	if s, ok := updates["proxyUrl"].(string); ok && strings.TrimSpace(s) != "" {
+		if _, hasURLs := updates["urls"]; !hasURLs {
+			delete(existing, "urls")
+		}
+	}
 	wrapped, ciphertext := "", ""
 	tokenChanged := newToken != "" || clearToken
 	if tokenChanged {
@@ -699,7 +712,7 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 		_, err = r.db.Exec(`UPDATE proxyPools SET data = ?, isActive = ?, testStatus = ?, updatedAt = ? WHERE id = ?`,
 			string(updatedBytes), isActive, testStatus, now, id)
 	}
-	proxyPoolCache.Delete(id)
+	r.proxyPoolCache.Delete(id)
 	r.invalidateActivePoolIDs()
 	return err
 }
@@ -708,7 +721,8 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 func (r *Repo) SetProxyPoolStatus(id string, status string, latencyMs int64) error {
 	var dataStr string
 	var isActive int
-	var currentStatus string
+	// testStatus is nullable in the shared schema (see ListProxyPools).
+	var currentStatus sql.NullString
 	err := r.db.QueryRow(`SELECT data, isActive, testStatus FROM proxyPools WHERE id = ?`, id).Scan(&dataStr, &isActive, &currentStatus)
 	if err != nil {
 		return err
@@ -724,6 +738,6 @@ func (r *Repo) SetProxyPoolStatus(id string, status string, latencyMs int64) err
 	updatedBytes, _ := json.Marshal(existing)
 	_, err = r.db.Exec(`UPDATE proxyPools SET data = ?, testStatus = ?, updatedAt = ? WHERE id = ?`,
 		string(updatedBytes), status, now, id)
-	proxyPoolCache.Delete(id)
+	r.proxyPoolCache.Delete(id)
 	return err
 }

@@ -83,6 +83,15 @@ func (h *ChatHandler) resolveProviderProxyPoolIDWithContext(ctx context.Context,
 			}
 		}
 	}
+	// A pool scoped to one provider must not be used by another, even through a
+	// provider-level pin saved before the scope was set: the scope is the whole
+	// isolation guarantee (e.g. Agnes-only WARP relays never carry other
+	// providers' traffic).
+	if singleID != "" {
+		if pool, pErr := h.Repo.GetProxyPool(singleID); pErr == nil && pool != nil && !db.PoolVisibleForProvider(pool.ProviderScope, provider) {
+			singleID = ""
+		}
+	}
 	effectiveExcluded, agnesEarliest := h.withAgnesCooldownExclusions(ctx, provider, singleID, rotate != "", excluded)
 
 	// Pool rotation is a NoAuth-provider feature: the provider card offers it

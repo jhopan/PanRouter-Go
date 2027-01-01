@@ -148,6 +148,19 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 	if req.Name == "" {
 		req.Name = "Proxy Pool"
 	}
+	// An API caller may send a urls array (the shared dashboard's multi-URL
+	// shape) instead of a single proxyUrl. Dropping it created a pool with no
+	// URL, which rotation then refused to select and the dashboard showed as
+	// dead. Keep every URL and seed proxyUrl from the first one.
+	urls := make([]string, 0, len(req.URLs))
+	for _, u := range req.URLs {
+		if trimmed := strings.TrimSpace(u); trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+	if strings.TrimSpace(req.ProxyURL) == "" && len(urls) > 0 {
+		req.ProxyURL = urls[0]
+	}
 	if req.Type == "" {
 		if strings.HasPrefix(req.ProxyURL, "socks") {
 			req.Type = "socks5"
@@ -159,6 +172,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 	poolData := db.ProxyPoolData{
 		Name:          req.Name,
 		ProxyURL:      req.ProxyURL,
+		URLs:          urls,
 		NoProxy:       req.NoProxy,
 		Type:          req.Type,
 		StrictProxy:   req.StrictProxy,

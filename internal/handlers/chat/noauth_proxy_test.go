@@ -164,3 +164,50 @@ func TestGetBestConnection_Opencode_InheritsProxyFromStrategy(t *testing.T) {
 		t.Errorf("expected ProxyPoolID 'pool-vercel-relay-xyz' on opencode virtual connection, got %q", connData.ProxyPoolID)
 	}
 }
+
+// A pool scoped to one provider must not leak to another through a
+// provider-level pin: Agnes-only WARP relays carry only Agnes traffic.
+func TestResolveProviderProxyPoolID_IgnoresPoolScopedToAnotherProvider(t *testing.T) {
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+
+	if _, err := database.Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create proxyPools: %v", err)
+	}
+	if _, err := database.Exec(`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);`); err != nil {
+		t.Fatalf("create settings: %v", err)
+	}
+	repo := db.NewRepo(database)
+	pool, err := repo.InsertProxyPool(db.ProxyPoolData{
+		Name:          "agnes-warp-1",
+		ProxyURL:      "http://100.109.183.101:3101",
+		Type:          "http",
+		ProviderScope: "agnes",
+	})
+	if err != nil {
+		t.Fatalf("insert pool: %v", err)
+	}
+	poolID, _ := pool["id"].(string)
+
+	if _, err := database.Exec(
+		`INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+		`{"providerStrategies":{"antigravity":{"proxyPoolId":"`+poolID+`"},"agnes":{"proxyPoolId":"`+poolID+`"}}}`,
+	); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+	h := NewChatHandler(repo)
+
+	if got := h.ResolveProviderProxyPoolID("antigravity"); got != "" {
+		t.Errorf("ResolveProviderProxyPoolID(antigravity) = %q, want empty for an Agnes-only pool", got)
+	}
+	if got := h.ResolveProviderProxyPoolID("agnes"); got != poolID {
+		t.Errorf("ResolveProviderProxyPoolID(agnes) = %q, want %q", got, poolID)
+	}
+}

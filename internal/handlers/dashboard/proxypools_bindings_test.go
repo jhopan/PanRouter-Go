@@ -146,3 +146,46 @@ func TestProxyPoolScope_AgnesIsolation(t *testing.T) {
 		t.Fatalf("delete shared pool expected 409, got %d: %s", delShared.Code, delShared.Body.String())
 	}
 }
+
+// A create request that carries a urls array (the shared dashboard's shape)
+// must keep those URLs; dropping them produced a pool rotation refused to pick.
+func TestCreateProxyPool_HonorsURLsArray(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create proxyPools: %v", err)
+	}
+	router := setupTestRouter(repo)
+
+	body := `{"name":"multi","urls":["http://100.64.0.1:3101","http://100.64.0.2:3102"],"type":"http"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/proxy-pools", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/proxy-pools = %d: %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	id, _ := out["id"].(string)
+	if id == "" {
+		t.Fatal("response missing pool id")
+	}
+	pool, err := repo.GetProxyPool(id)
+	if err != nil || pool == nil {
+		t.Fatalf("GetProxyPool: pool=%v err=%v", pool, err)
+	}
+	if len(pool.URLs) != 2 || pool.URLs[0] != "http://100.64.0.1:3101" || pool.URLs[1] != "http://100.64.0.2:3102" {
+		t.Errorf("URLs = %v, want both urls", pool.URLs)
+	}
+}

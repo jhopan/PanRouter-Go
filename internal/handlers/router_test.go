@@ -502,6 +502,77 @@ func TestSetupServerRouter_ClaudeResetGrantIsLive(t *testing.T) {
 	}
 }
 
+// TestSetupServerRouter_BulkProxyIsLive pins that POST /api/connections/bulk-proxy
+// is registered on the router production mounts. It first shipped only in
+// dashboard.RegisterRoutes (tests-only table), so every handler test passed
+// while the real gateway answered 404 and Apply Proxy failed every time.
+func TestSetupServerRouter_BulkProxyIsLive(t *testing.T) {
+	t.Setenv("JWT_SECRET", "router-test-secret")
+
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	repo := db.NewRepo(database)
+	now := "2026-07-18T00:00:00Z"
+	if _, err := database.Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create proxyPools: %v", err)
+	}
+	if _, err := database.Exec(
+		`INSERT INTO proxyPools (id, isActive, testStatus, data, createdAt, updatedAt)
+		 VALUES ('pool-a', 1, NULL, ?, ?, ?)`,
+		`{"name":"WARP-1","proxyUrl":"http://100.64.0.1:3101","type":"http"}`, now, now,
+	); err != nil {
+		t.Fatalf("seed proxy pool: %v", err)
+	}
+	if _, err := database.Exec(
+		`INSERT INTO providerConnections (id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt)
+		 VALUES ('agnes-1', 'agnes', 'apikey', 'key 1', '', 1, 1, ?, ?, ?)`,
+		`{"apiKey":"sk-test"}`, now, now,
+	); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	r := chi.NewRouter()
+	SetupServerRouter(r, repo, nil)
+
+	token, err := auth.Sign("router-test-secret", time.Now())
+	if err != nil {
+		t.Fatalf("sign session token: %v", err)
+	}
+	body := `{"assignments":[{"id":"agnes-1","proxyPoolId":"pool-a"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/connections/bulk-proxy", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusNotFound || strings.Contains(rec.Body.String(), "404 page not found") {
+		t.Fatalf("POST /api/connections/bulk-proxy is not registered on the production router: %s", rec.Body.String())
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/connections/bulk-proxy status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	conn, err := repo.GetProviderConnectionByID("agnes-1")
+	if err != nil || conn == nil {
+		t.Fatalf("reload connection: conn=%v err=%v", conn, err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal([]byte(conn.Data), &data); err != nil {
+		t.Fatalf("parse connection data: %v", err)
+	}
+	if data["proxyPoolId"] != "pool-a" {
+		t.Errorf("proxyPoolId = %v, want pool-a", data["proxyPoolId"])
+	}
+}
+
 // TestSetupServerRouter_CodexResetCreditsAreLive pins that the reset-credit
 // routes are registered on the router the server actually mounts.
 //

@@ -369,6 +369,11 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Delete("/api/providers/{id}", dashH.HandleDeleteConnection)
 	r.Post("/api/connections/{id}/test", dashH.HandleTestConnection)
 	r.Post("/api/connections/normalize-priorities", dashH.HandleNormalizeProviderPriorities)
+	// Bulk proxy assignment. Registered here as well as in
+	// dashboard.RegisterRoutes (tests-only table): a route added there alone
+	// passes every handler test and 404s on the real server.
+	r.Post("/api/connections/bulk-proxy", dashH.HandleBulkUpdateConnectionProxy)
+	r.Post("/api/providers/bulk-proxy", dashH.HandleBulkUpdateConnectionProxy)
 	r.Post("/api/connections/{id}/reorder", dashH.HandleReorderConnection)
 	r.Post("/api/providers/{id}/reorder", dashH.HandleReorderConnection)
 	r.Post("/api/providers/{id}/test", dashH.HandleTestConnection)
