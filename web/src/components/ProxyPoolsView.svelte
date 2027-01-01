@@ -49,6 +49,7 @@
     proxyUrl: string
     noProxy: string
     providerScope: string
+    priority: string
     isActive: boolean
     strictProxy: boolean
   }
@@ -59,6 +60,7 @@
       proxyUrl: data.proxyUrl || '',
       noProxy: data.noProxy || '',
       providerScope: data.providerScope || '',
+      priority: data.priority ? String(data.priority) : '',
       isActive: data.isActive !== false,
       strictProxy: data.strictProxy === true,
     }
@@ -125,6 +127,9 @@
   // Array.prototype.sort is stable, so ties preserve fetch order.
   function sortPools(pools: ProxyPool[]): ProxyPool[] {
     return [...pools].sort((a, b) => {
+      const ap = a.priority && a.priority > 0 ? a.priority : 999999
+      const bp = b.priority && b.priority > 0 ? b.priority : 999999
+      if (ap !== bp) return ap - bp
       const at = a.lastTestedAt ? Date.parse(a.lastTestedAt) || 0 : 0
       const bt = b.lastTestedAt ? Date.parse(b.lastTestedAt) || 0 : 0
       if (at !== 0 || bt !== 0) return bt - at
@@ -295,6 +300,7 @@
       proxyUrl: formData.proxyUrl.trim(),
       noProxy: formData.noProxy.trim(),
       providerScope: formData.providerScope.trim(),
+      priority: Number(formData.priority) || 0,
       isActive: formData.isActive === true,
       strictProxy: formData.strictProxy === true,
     }
@@ -338,9 +344,34 @@
           }
           const data = await res.json().catch(() => ({}))
           if (res.status === 409) {
-            notifications.warning(
-              `Cannot delete: ${data.boundConnectionCount || 0} connection(s) are still using this pool.`
-            )
+            const bound = data.boundConnectionCount || 0
+            confirmState = {
+              title: 'Release Connections & Delete Pool',
+              message: `${bound} connection(s) are still using "${pool.name}". Release them from this proxy pool and delete it?`,
+              confirmText: 'Release & Delete',
+              onConfirm: async () => {
+                confirmState = null
+                try {
+                  const del = await fetch(
+                    `/api/proxy-pools/${encodeURIComponent(pool.id)}?detach=true`,
+                    {
+                      method: 'DELETE',
+                      headers: getAuthHeaders(),
+                    }
+                  )
+                  if (del.ok) {
+                    proxyPools = proxyPools.filter((item) => item.id !== pool.id)
+                    notifications.success(`Proxy pool deleted (${bound} connection(s) released)`)
+                    return
+                  }
+                  const errData = await del.json().catch(() => ({}))
+                  notifications.error(errData.error || 'Failed to delete proxy pool')
+                } catch (err) {
+                  console.log('Error releasing and deleting proxy pool:', err)
+                  notifications.error('Failed to delete proxy pool')
+                }
+              },
+            }
           } else {
             notifications.error(data.error || data?.error?.message || 'Failed to delete proxy pool')
           }
@@ -819,6 +850,14 @@
     hint="Comma-separated hosts/domains to bypass proxy"
   />
 
+  <Input
+    label="Priority"
+    type="number"
+    bind:value={formData.priority}
+    placeholder="1"
+    hint="Smaller number is used first (e.g. 1 for WARP-1, 2 for WARP-2). Leave empty to use creation order."
+  />
+
   <div class="flex flex-col gap-1.5">
     <label for="poolProviderScope" class="text-xs font-medium text-text-main">
       Provider Scope
@@ -1147,6 +1186,11 @@
                     {#if latencyBadge}
                       <Badge variant={latencyBadge.variant} size="sm">
                         {latencyBadge.text}
+                      </Badge>
+                    {/if}
+                    {#if pool.priority && pool.priority > 0}
+                      <Badge size="sm">
+                        Priority {pool.priority}
                       </Badge>
                     {/if}
                     {#if pool.providerScope === 'agnes'}

@@ -541,6 +541,110 @@ func TestAgnes_FiveAccountContiguousBlockMapping_AAAAABBBBB(t *testing.T) {
 	}
 }
 
+func TestAgnes_RelayPoolPriorityOrder_OverridesCreationOrder(t *testing.T) {
+	t.Setenv("AGNES_TRIGGER_TOKEN", testAgnesTriggerToken)
+	cooldownSrv := newFakeAgnesCooldownServer(t, testAgnesTriggerToken)
+	t.Setenv("AGNES_COOLDOWN_URL", cooldownSrv.srv.URL)
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	dropSeededConn(t, database)
+
+	repo := db.NewRepo(database)
+	// Created first but assigned priority 2.
+	relayB := createScopedRelayPool(t, repo, "WARP-B", "http://100.109.183.101:3102", "agnes", "2026-07-18T00:00:01Z", false)
+	// Created later but assigned priority 1 — must be used first.
+	relayA := createScopedRelayPool(t, repo, "WARP-A", "http://100.109.183.101:3101", "agnes", "2026-07-18T00:00:02Z", false)
+	if err := repo.UpdateProxyPool(relayB, map[string]any{"priority": float64(2)}); err != nil {
+		t.Fatalf("set priority WARP-B: %v", err)
+	}
+	if err := repo.UpdateProxyPool(relayA, map[string]any{"priority": float64(1)}); err != nil {
+		t.Fatalf("set priority WARP-A: %v", err)
+	}
+
+	ids := repo.ActiveScopedPoolIDs("agnes")
+	if len(ids) != 2 || ids[0] != relayA || ids[1] != relayB {
+		t.Fatalf("ActiveScopedPoolIDs = %v, want [%s %s]", ids, relayA, relayB)
+	}
+
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("agnes-p%02d", i)
+		raw, _ := json.Marshal(map[string]any{"apiKey": "sk-" + id})
+		if _, err := database.Exec(
+			`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES (?, 'agnes', 'apikey', ?, ?, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
+			id, id, i, string(raw),
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	h := NewChatHandler(repo)
+	blockMap := h.agnesBlockPoolMap("agnes")
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("agnes-p%02d", i)
+		if blockMap[id] != relayA {
+			t.Fatalf("%s mapped to %q, want priority-1 relay %q", id, blockMap[id], relayA)
+		}
+	}
+	for i := 6; i <= 10; i++ {
+		id := fmt.Sprintf("agnes-p%02d", i)
+		if blockMap[id] != relayB {
+			t.Fatalf("%s mapped to %q, want priority-2 relay %q", id, blockMap[id], relayB)
+		}
+	}
+}
+
+func TestAgnes_RelayBlocksFollowPriorityNumberNotPosition(t *testing.T) {
+	t.Setenv("AGNES_TRIGGER_TOKEN", testAgnesTriggerToken)
+	cooldownSrv := newFakeAgnesCooldownServer(t, testAgnesTriggerToken)
+	t.Setenv("AGNES_COOLDOWN_URL", cooldownSrv.srv.URL)
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	dropSeededConn(t, database)
+
+	repo := db.NewRepo(database)
+	warp1 := createScopedRelayPool(t, repo, "WARP-1", "http://100.109.183.101:3101", "agnes", "2026-07-18T00:00:01Z", false)
+	warp2 := createScopedRelayPool(t, repo, "WARP-2", "http://100.109.183.101:3102", "agnes", "2026-07-18T00:00:02Z", false)
+	_ = repo.UpdateProxyPool(warp1, map[string]any{"priority": float64(1)})
+	_ = repo.UpdateProxyPool(warp2, map[string]any{"priority": float64(2)})
+
+	// Priority 1 and 2 are banned/disabled; priorities 3..7 must still map by
+	// their number: 3-5 -> WARP-1, 6-7 -> WARP-2.
+	insert := func(id string, priority int, active int, extra map[string]any) {
+		data := map[string]any{"apiKey": "sk-" + id}
+		for k, v := range extra {
+			data[k] = v
+		}
+		raw, _ := json.Marshal(data)
+		if _, err := database.Exec(
+			`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES (?, 'agnes', 'apikey', ?, ?, ?, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
+			id, id, priority, active, string(raw),
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	bannedUntil := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	insert("agnes-01", 1, 1, map[string]any{"bannedUntil": bannedUntil})
+	insert("agnes-02", 2, 0, nil)
+	for p := 3; p <= 7; p++ {
+		insert(fmt.Sprintf("agnes-%02d", p), p, 1, nil)
+	}
+
+	h := NewChatHandler(repo)
+	blockMap := h.agnesBlockPoolMap("agnes")
+	for p := 3; p <= 7; p++ {
+		id := fmt.Sprintf("agnes-%02d", p)
+		want := warp1
+		if p >= 6 {
+			want = warp2
+		}
+		if got := blockMap[id]; got != want {
+			t.Fatalf("priority #%d (%s) mapped to %q, want %q", p, id, got, want)
+		}
+	}
+}
+
 func TestAgnes_ProxyNetworkFailure_TriesOtherRelaysThenDirectWhenNotStrict(t *testing.T) {
 	var upstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

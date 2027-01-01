@@ -138,6 +138,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		IsActive      bool     `json:"isActive"`
 		RelayToken    string   `json:"relayToken"`
 		ProviderScope string   `json:"providerScope"`
+		Priority      int      `json:"priority"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -161,6 +162,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		NoProxy:       req.NoProxy,
 		Type:          req.Type,
 		StrictProxy:   req.StrictProxy,
+		Priority:      req.Priority,
 		ProviderScope: db.NormalizePoolProviderScope(req.ProviderScope),
 		RelayToken:    req.RelayToken,
 	}
@@ -213,11 +215,18 @@ func (h *DashboardHandler) HandleDeleteProxyPool(w http.ResponseWriter, r *http.
 	}
 
 	if bound := h.countProxyPoolBindings()[id]; bound > 0 {
-		handlerutil.WriteJSON(w, http.StatusConflict, map[string]any{
-			"error":                "Proxy pool is currently in use",
-			"boundConnectionCount": bound,
-		})
-		return
+		detach := r.URL.Query().Get("detach") == "true" || r.URL.Query().Get("force") == "true"
+		if !detach {
+			handlerutil.WriteJSON(w, http.StatusConflict, map[string]any{
+				"error":                "Proxy pool is currently in use",
+				"boundConnectionCount": bound,
+			})
+			return
+		}
+		if _, err := h.Repo.DetachProxyPool(id); err != nil {
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 
 	if err := h.Repo.DeleteProxyPool(id); err != nil {

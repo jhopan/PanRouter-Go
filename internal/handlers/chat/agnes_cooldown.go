@@ -445,7 +445,9 @@ func connPinnedProxyPoolID(conn *models.ProviderConnection) string {
 
 // agnesBlockPoolMap assigns active, non-banned, unpinned Agnes connections to
 // Agnes-scoped proxy pools in contiguous 5-account blocks (AAAAA BBBBB ...)
-// in DB priority order, repeating across pools for blocks 6..10, 11..15, etc.
+// derived from each connection's priority number (priority 1-5 -> pool 1,
+// 6-10 -> pool 2, 11-15 -> pool 1, ...). Connections without a priority fall
+// back to their sequential position in DB priority order.
 func (h *ChatHandler) agnesBlockPoolMap(provider string) map[string]string {
 	if h == nil || h.Repo == nil || providers.ResolveAlias(provider) != "agnes" {
 		return nil
@@ -460,7 +462,7 @@ func (h *ChatHandler) agnesBlockPoolMap(provider string) map[string]string {
 	}
 	now := time.Now()
 	out := make(map[string]string, len(conns))
-	idx := 0
+	fallbackIdx := 0
 	for _, c := range conns {
 		if c == nil || c.IsActive != 1 {
 			continue
@@ -471,8 +473,12 @@ func (h *ChatHandler) agnesBlockPoolMap(provider string) map[string]string {
 		if connPinnedProxyPoolID(c) != "" {
 			continue
 		}
-		out[c.ID] = scopedPools[(idx/agnesAccountBlockSize)%len(scopedPools)]
-		idx++
+		blockIdx := fallbackIdx
+		if c.Priority != nil && *c.Priority > 0 {
+			blockIdx = (*c.Priority - 1) / agnesAccountBlockSize
+		}
+		out[c.ID] = scopedPools[blockIdx%len(scopedPools)]
+		fallbackIdx++
 	}
 	return out
 }

@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -98,5 +99,70 @@ func TestDeleteProxyPoolBoundConflict(t *testing.T) {
 	router.ServeHTTP(delRec, req)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete unbound pool expected 200, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+}
+
+func TestDeleteProxyPoolDetachReleasesConnections(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("failed to create proxyPools table: %v", err)
+	}
+
+	router := setupTestRouter(repo)
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post("/api/proxy-pools", map[string]any{"name": "detach-pool", "proxyUrl": "http://127.0.0.1:9999"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create pool expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var pool map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &pool); err != nil {
+		t.Fatalf("unmarshal pool: %v", err)
+	}
+	poolID, _ := pool["id"].(string)
+
+	rec = post("/api/connections", map[string]any{
+		"provider":             "antigravity",
+		"authType":             "apikey",
+		"apiKey":               "sk-test",
+		"proxyPoolId":          poolID,
+		"providerSpecificData": map[string]any{"proxyPoolId": poolID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create connection expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/proxy-pools/"+poolID+"?detach=true", nil)
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, req)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("detach delete expected 200, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	conns, err := repo.GetProviderConnections("antigravity", false)
+	if err != nil {
+		t.Fatalf("GetProviderConnections: %v", err)
+	}
+	if len(conns) != 1 {
+		t.Fatalf("expected 1 connection, got %d", len(conns))
+	}
+	if strings.Contains(conns[0].Data, poolID) {
+		t.Fatalf("connection still references deleted pool %s: %s", poolID, conns[0].Data)
 	}
 }

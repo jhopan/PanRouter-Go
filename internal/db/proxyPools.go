@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ type ProxyPool struct {
 	Type          string   `json:"type"`     // "http", "vercel", "cloudflare", "deno", "netlify"
 	NoProxy       string   `json:"noProxy"`
 	StrictProxy   bool     `json:"strictProxy"`
+	Priority      int      `json:"priority,omitempty"`
 	ProviderScope string   `json:"providerScope,omitempty"`
 	// RelayToken is the per-pool x-relay-auth secret. It is runtime-only and
 	// never serialized; API responses expose hasRelayToken instead.
@@ -35,6 +37,8 @@ type ProxyPool struct {
 type activePoolEntry struct {
 	ID            string
 	ProviderScope string
+	Priority      int
+	CreatedAt     string
 }
 
 // NormalizePoolProviderScope canonicalizes a pool's optional providerScope
@@ -165,6 +169,9 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	if sp, ok := raw["strictProxy"].(bool); ok {
 		pool.StrictProxy = sp
 	}
+	if p, ok := raw["priority"].(float64); ok {
+		pool.Priority = int(p)
+	}
 
 	if pool.Strategy == "" {
 		pool.Strategy = "round-robin"
@@ -205,6 +212,7 @@ type ProxyPoolData struct {
 	NoProxy       string  `json:"noProxy"`
 	Type          string  `json:"type"`
 	StrictProxy   bool    `json:"strictProxy"`
+	Priority      int     `json:"priority,omitzero"`
 	ProviderScope string  `json:"providerScope,omitempty"`
 	LastTestedAt  *string `json:"lastTestedAt"`
 	LastError     *string `json:"lastError"`
@@ -278,6 +286,9 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 	}
 	if d.ProviderScope != "" {
 		out["providerScope"] = d.ProviderScope
+	}
+	if d.Priority > 0 {
+		out["priority"] = d.Priority
 	}
 	return out, nil
 }
@@ -401,7 +412,7 @@ func (r *Repo) ActiveScopedPoolIDs(provider string) []string {
 // filter runs in SQL and the payload decodes into a typed struct, so a database
 // holding many pools does not pay for rows rotation can never pick.
 func (r *Repo) queryActivePoolEntries() []activePoolEntry {
-	rows, err := r.db.Query(`SELECT id, data FROM proxyPools WHERE isActive = 1 ORDER BY createdAt`)
+	rows, err := r.db.Query(`SELECT id, data, createdAt FROM proxyPools WHERE isActive = 1 ORDER BY createdAt`)
 	if err != nil {
 		return nil
 	}
@@ -409,14 +420,15 @@ func (r *Repo) queryActivePoolEntries() []activePoolEntry {
 
 	var entries []activePoolEntry
 	for rows.Next() {
-		var id, data string
-		if err := rows.Scan(&id, &data); err != nil {
+		var id, data, createdAt string
+		if err := rows.Scan(&id, &data, &createdAt); err != nil {
 			continue
 		}
 		var payload struct {
 			ProxyURL      string   `json:"proxyUrl"`
 			URLs          []string `json:"urls"`
 			ProviderScope string   `json:"providerScope"`
+			Priority      int      `json:"priority"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			continue
@@ -425,9 +437,29 @@ func (r *Repo) queryActivePoolEntries() []activePoolEntry {
 			entries = append(entries, activePoolEntry{
 				ID:            id,
 				ProviderScope: NormalizePoolProviderScope(payload.ProviderScope),
+				Priority:      payload.Priority,
+				CreatedAt:     createdAt,
 			})
 		}
 	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		pi, pj := entries[i].Priority, entries[j].Priority
+		if pi > 0 || pj > 0 {
+			if pi == 0 {
+				return false
+			}
+			if pj == 0 {
+				return true
+			}
+			if pi != pj {
+				return pi < pj
+			}
+		}
+		if entries[i].CreatedAt != entries[j].CreatedAt {
+			return entries[i].CreatedAt < entries[j].CreatedAt
+		}
+		return entries[i].ID < entries[j].ID
+	})
 	return entries
 }
 
@@ -465,6 +497,98 @@ func (r *Repo) DeleteProxyPool(id string) error {
 	proxyPoolCache.Delete(id)
 	r.invalidateActivePoolIDs()
 	return err
+}
+
+// DetachProxyPool removes every binding to pool id: proxyPoolId and
+// providerSpecificData.proxyPoolId on connections, plus provider strategy
+// pins. Returns the number of connections unbound.
+func (r *Repo) DetachProxyPool(id string) (int, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return 0, nil
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin detach proxy pool: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(`SELECT id, data FROM providerConnections`)
+	if err != nil {
+		return 0, fmt.Errorf("query connections for detach: %w", err)
+	}
+	type connRow struct {
+		id   string
+		data string
+	}
+	var updates []connRow
+	for rows.Next() {
+		var idScan string
+		var dataScan sql.NullString
+		if scanErr := rows.Scan(&idScan, &dataScan); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan connection for detach: %w", scanErr)
+		}
+		raw := dataScan.String
+		if raw == "" || !strings.Contains(raw, id) {
+			continue
+		}
+		dataMap := make(map[string]any)
+		if unmarshalErr := json.Unmarshal([]byte(raw), &dataMap); unmarshalErr != nil {
+			continue
+		}
+		changed := false
+		if top, _ := dataMap["proxyPoolId"].(string); top == id {
+			delete(dataMap, "proxyPoolId")
+			changed = true
+		}
+		if psd, ok := dataMap["providerSpecificData"].(map[string]any); ok && psd != nil {
+			if p, _ := psd["proxyPoolId"].(string); p == id {
+				delete(psd, "proxyPoolId")
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		encoded, marshalErr := json.Marshal(dataMap)
+		if marshalErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("marshal connection %s for detach: %w", idScan, marshalErr)
+		}
+		updates = append(updates, connRow{id: idScan, data: string(encoded)})
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate connections for detach: %w", rowsErr)
+	}
+	_ = rows.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, u := range updates {
+		if _, execErr := tx.Exec(`UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?`, u.data, now, u.id); execErr != nil {
+			return 0, fmt.Errorf("detach connection %s: %w", u.id, execErr)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit detach proxy pool: %w", err)
+	}
+
+	_ = r.updateSettings(func(existing map[string]any) error {
+		if strats, ok := existing["providerStrategies"].(map[string]any); ok && strats != nil {
+			for _, entryAny := range strats {
+				entry, ok := entryAny.(map[string]any)
+				if !ok || entry == nil {
+					continue
+				}
+				if p, _ := entry["proxyPoolId"].(string); p == id {
+					delete(entry, "proxyPoolId")
+				}
+			}
+		}
+		return nil
+	})
+	return len(updates), nil
 }
 
 // UpdateProxyPool updates a proxy pool's data, isActive, and testStatus.
@@ -517,6 +641,23 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 				}
 			} else if v == nil {
 				delete(existing, "providerScope")
+			}
+		case "priority":
+			switch n := v.(type) {
+			case float64:
+				if int(n) > 0 {
+					existing["priority"] = int(n)
+				} else {
+					delete(existing, "priority")
+				}
+			case int:
+				if n > 0 {
+					existing["priority"] = n
+				} else {
+					delete(existing, "priority")
+				}
+			case nil:
+				delete(existing, "priority")
 			}
 		default:
 			if k != "id" && k != "createdAt" && k != "updatedAt" {
