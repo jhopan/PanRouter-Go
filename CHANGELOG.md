@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.0.34] - 2027-01-01
+
+### feat(routing, agnes, dashboard): ban filtering, Agnes WARP block routing, and bulk proxy tooling
+
+- **Strict banned account filtering & provider ban rules:** Skip banned accounts before `applyConnectionStrategy` and `forceMinCooldownConnection`, handle `modelLock___all` and legacy `lastError` ban markers, detect CodeBuddy HTTP 400/200 `11140` / unusual-activity bans, and treat Google/Antigravity ToS/deactivation errors as permanent 30-day bans (`bannedUntil`) without breaking `fill-first` priority order or double-advancing `round-robin`.
+- **Agnes WARP relay stability & isolation:** Added `providerScope` (`agnes`) so Agnes-only WARP pools never appear in other providers; mapped unpinned Agnes accounts in contiguous 5-account blocks across active Agnes pools; integrated private `:3210` `free_user_rate_limit` cooldown reporting/sync (`AGNES_TRIGGER_TOKEN`, `AGNES_COOLDOWN_URL`, Settings UI form); kept 20 RPM burst 429s at 5s with a `<=10s` wait+retry when all blocks are briefly cooling; and added non-strict direct fallback only after all relay blocks fail at the network layer.
+- **Dashboard bulk proxy assignment & pipe-delimited relay deploy:** Added `POST /api/connections/bulk-proxy` plus Shift+Click range selection and `Selected`/`Unassigned`/`All` + `First N` quick-apply modal on provider detail views; added `|`-separated bulk deploy with `1-<name>`, `2-<name>`, … numbering for Cloudflare, Vercel, Deno, and Netlify relay pools.
+- **Media & relay reliability:** Map Agnes auto image size to supported default, retry Agnes video queue-full errors, and verify relay probe fallback order.
+
 ## [v1.0.33] - 2026-12-31
 
 ### feat(web): Grok Web cookie JSON, browser login, renewal, and Chrome import
