@@ -13,6 +13,7 @@ import (
 	"panrouter/proxy/internal/constants"
 	"panrouter/proxy/internal/log"
 	"panrouter/proxy/internal/models"
+	"panrouter/proxy/internal/providers"
 	internalproxy "panrouter/proxy/internal/proxy"
 )
 
@@ -95,6 +96,11 @@ func (h *ChatHandler) ResolveClientForStoredConnection(conn *models.ProviderConn
 		}
 	}
 	if h.Repo != nil {
+		if connData.ProxyPoolID == "" && providers.ResolveAlias(conn.Provider) == "agnes" {
+			if blockPools := h.agnesBlockPoolMap(conn.Provider); blockPools != nil {
+				connData.ProxyPoolID = blockPools[conn.ID]
+			}
+		}
 		h.applyProviderProxyPool(&connData, conn.Provider)
 	} else {
 		connData.ProxyPoolID = ""

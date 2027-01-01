@@ -12,22 +12,52 @@ import (
 	"time"
 
 	"panrouter/proxy/internal/handlerutil"
+	"panrouter/proxy/internal/providers"
 )
 
 // ProxyPool represents a pool of proxy URLs for routing requests.
 type ProxyPool struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	IsActive    bool     `json:"isActive"`
-	URLs        []string `json:"urls"`
-	Strategy    string   `json:"strategy"` // "round-robin" or "random"
-	Type        string   `json:"type"`     // "http", "vercel", "cloudflare", "deno", "netlify"
-	NoProxy     string   `json:"noProxy"`
-	StrictProxy bool     `json:"strictProxy"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	IsActive      bool     `json:"isActive"`
+	URLs          []string `json:"urls"`
+	Strategy      string   `json:"strategy"` // "round-robin" or "random"
+	Type          string   `json:"type"`     // "http", "vercel", "cloudflare", "deno", "netlify"
+	NoProxy       string   `json:"noProxy"`
+	StrictProxy   bool     `json:"strictProxy"`
+	ProviderScope string   `json:"providerScope,omitempty"`
 	// RelayToken is the per-pool x-relay-auth secret. It is runtime-only and
 	// never serialized; API responses expose hasRelayToken instead.
 	RelayToken string `json:"-"`
 	index      uint64 // atomic counter for round-robin
+}
+
+type activePoolEntry struct {
+	ID            string
+	ProviderScope string
+}
+
+// NormalizePoolProviderScope canonicalizes a pool's optional providerScope
+// (empty means shared across all providers).
+func NormalizePoolProviderScope(scope string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(scope))
+	if trimmed == "" || trimmed == "all" || trimmed == "__all__" {
+		return ""
+	}
+	return providers.ResolveAlias(trimmed)
+}
+
+// PoolVisibleForProvider reports whether a pool with poolScope may be used by
+// provider (empty scope is visible to every provider).
+func PoolVisibleForProvider(poolScope, provider string) bool {
+	normScope := NormalizePoolProviderScope(poolScope)
+	if normScope == "" {
+		return true
+	}
+	if strings.TrimSpace(provider) == "" {
+		return false
+	}
+	return normScope == providers.ResolveAlias(strings.ToLower(strings.TrimSpace(provider)))
 }
 
 // IsEdgeRelay reports whether a pool is an edge relay (vercel/cloudflare/deno/
@@ -87,7 +117,7 @@ var proxyPoolCache sync.Map // map[string]*ProxyPool
 // stores a typed nil pointer rather than a nil slice: a nil slice asserts to
 // []string successfully, which would leave the cache permanently empty.
 func (r *Repo) invalidateActivePoolIDs() {
-	r.activePoolIDs.Store((*[]string)(nil))
+	r.activePoolEntries.Store((*[]activePoolEntry)(nil))
 }
 
 // GetProxyPool reads a proxy pool from the proxyPools table.
@@ -131,6 +161,7 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 		pool.Type = "http"
 	}
 	pool.NoProxy = handlerutil.GetString(raw, "noProxy")
+	pool.ProviderScope = NormalizePoolProviderScope(handlerutil.GetString(raw, "providerScope"))
 	if sp, ok := raw["strictProxy"].(bool); ok {
 		pool.StrictProxy = sp
 	}
@@ -169,13 +200,14 @@ func (p *ProxyPool) NextURL() string {
 // deploy-type pools. Field order matches what the Next.js dashboard writes so
 // the shared DB stays byte-compatible.
 type ProxyPoolData struct {
-	Name         string  `json:"name"`
-	ProxyURL     string  `json:"proxyUrl"`
-	NoProxy      string  `json:"noProxy"`
-	Type         string  `json:"type"`
-	StrictProxy  bool    `json:"strictProxy"`
-	LastTestedAt *string `json:"lastTestedAt"`
-	LastError    *string `json:"lastError"`
+	Name          string  `json:"name"`
+	ProxyURL      string  `json:"proxyUrl"`
+	NoProxy       string  `json:"noProxy"`
+	Type          string  `json:"type"`
+	StrictProxy   bool    `json:"strictProxy"`
+	ProviderScope string  `json:"providerScope,omitempty"`
+	LastTestedAt  *string `json:"lastTestedAt"`
+	LastError     *string `json:"lastError"`
 	// RelayToken is write-only: sealed into the proxyPools token columns (or
 	// legacy plaintext when the vault is disabled) and never marshaled here.
 	RelayToken string `json:"-"`
@@ -184,6 +216,7 @@ type ProxyPoolData struct {
 // InsertProxyPool inserts a new proxy pool row and returns the pool object in
 // the same shape as the dashboard's createProxyPool result.
 func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
+	d.ProviderScope = NormalizePoolProviderScope(d.ProviderScope)
 	id := randomID()
 	now := time.Now().UTC().Format(time.RFC3339)
 	dataBytes, err := json.Marshal(d)
@@ -228,7 +261,7 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 		return nil, fmt.Errorf("insert proxy pool: %w", err)
 	}
 	r.invalidateActivePoolIDs()
-	return map[string]any{
+	out := map[string]any{
 		"id":            id,
 		"name":          d.Name,
 		"proxyUrl":      d.ProxyURL,
@@ -242,7 +275,11 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 		"lastError":     nil,
 		"createdAt":     now,
 		"updatedAt":     now,
-	}, nil
+	}
+	if d.ProviderScope != "" {
+		out["providerScope"] = d.ProviderScope
+	}
+	return out, nil
 }
 
 // randomID returns a random hex id (uuid-shaped, like the dashboard's uuidv4).
@@ -306,45 +343,92 @@ func (r *Repo) ListProxyPools() ([]map[string]any, error) {
 // The cache is per-Repo rather than package state because the answer belongs
 // to one database: two Repos over different handles would otherwise read each
 // other's pools.
-func (r *Repo) ActivePoolIDs() []string {
+func (r *Repo) activePoolList() []activePoolEntry {
 	// A cached-but-nil pointer means invalidated: dereferencing it would panic,
 	// so both the empty list and the miss fall through to a fresh read.
-	if cached, ok := r.activePoolIDs.Load().(*[]string); ok && cached != nil {
+	if cached, ok := r.activePoolEntries.Load().(*[]activePoolEntry); ok && cached != nil {
 		return *cached
 	}
-	ids := r.queryActivePoolIDs()
-	r.activePoolIDs.Store(&ids)
+	entries := r.queryActivePoolEntries()
+	r.activePoolEntries.Store(&entries)
+	return entries
+}
+
+// ActivePoolIDs returns the ids of every active pool that carries a URL and is
+// not scoped to a single provider, in creation order.
+func (r *Repo) ActivePoolIDs() []string {
+	entries := r.activePoolList()
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.ProviderScope == "" {
+			ids = append(ids, e.ID)
+		}
+	}
 	return ids
 }
 
-// queryActivePoolIDs reads the candidate list straight from the table. The
+// ActivePoolIDsForProvider returns active pool ids usable by provider,
+// excluding pools scoped to other providers.
+func (r *Repo) ActivePoolIDsForProvider(provider string) []string {
+	entries := r.activePoolList()
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if PoolVisibleForProvider(e.ProviderScope, provider) {
+			ids = append(ids, e.ID)
+		}
+	}
+	return ids
+}
+
+// ActiveScopedPoolIDs returns active pool ids explicitly scoped to provider
+// (in creation order). Shared unscoped pools are excluded.
+func (r *Repo) ActiveScopedPoolIDs(provider string) []string {
+	target := NormalizePoolProviderScope(provider)
+	if target == "" {
+		return nil
+	}
+	entries := r.activePoolList()
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.ProviderScope == target {
+			ids = append(ids, e.ID)
+		}
+	}
+	return ids
+}
+
+// queryActivePoolEntries reads the candidate list straight from the table. The
 // filter runs in SQL and the payload decodes into a typed struct, so a database
 // holding many pools does not pay for rows rotation can never pick.
-func (r *Repo) queryActivePoolIDs() []string {
+func (r *Repo) queryActivePoolEntries() []activePoolEntry {
 	rows, err := r.db.Query(`SELECT id, data FROM proxyPools WHERE isActive = 1 ORDER BY createdAt`)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
 
-	var ids []string
+	var entries []activePoolEntry
 	for rows.Next() {
 		var id, data string
 		if err := rows.Scan(&id, &data); err != nil {
 			continue
 		}
 		var payload struct {
-			ProxyURL string   `json:"proxyUrl"`
-			URLs     []string `json:"urls"`
+			ProxyURL      string   `json:"proxyUrl"`
+			URLs          []string `json:"urls"`
+			ProviderScope string   `json:"providerScope"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			continue
 		}
 		if poolPayloadHasURL(payload.ProxyURL, payload.URLs) {
-			ids = append(ids, id)
+			entries = append(entries, activePoolEntry{
+				ID:            id,
+				ProviderScope: NormalizePoolProviderScope(payload.ProviderScope),
+			})
 		}
 	}
-	return ids
+	return entries
 }
 
 // poolPayloadHasURL reports whether a pool carries at least one URL. A pool
@@ -423,6 +507,17 @@ func (r *Repo) UpdateProxyPool(id string, updates map[string]any) error {
 			}
 		case "hasRelayToken":
 			// Derived flag, never accepted from a caller.
+		case "providerScope":
+			if s, ok := v.(string); ok {
+				norm := NormalizePoolProviderScope(s)
+				if norm == "" {
+					delete(existing, "providerScope")
+				} else {
+					existing["providerScope"] = norm
+				}
+			} else if v == nil {
+				delete(existing, "providerScope")
+			}
 		default:
 			if k != "id" && k != "createdAt" && k != "updatedAt" {
 				existing[k] = v

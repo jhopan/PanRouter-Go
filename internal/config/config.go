@@ -83,6 +83,8 @@ func syncEnvFromViper(v *viper.Viper) {
 		"NO_PROXY", "no_proxy",
 		"STRICT_SSL",
 		"FORCE_FALLBACK_ON_ALL_UNAVAILABLE",
+		"AGNES_TRIGGER_TOKEN",
+		"AGNES_COOLDOWN_URL",
 	}
 	for _, key := range proxyKeys {
 		if os.Getenv(key) == "" {

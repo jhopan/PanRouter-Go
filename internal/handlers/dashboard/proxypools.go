@@ -48,24 +48,23 @@ func (h *DashboardHandler) countProxyPoolBindings() map[string]int {
 	if err != nil || settings == nil {
 		return boundCounts
 	}
-	rotating := false
+	var rotatingProviders []string
 	for provider, strat := range settings.ProviderStrategies {
 		// Same gate the chat path applies: only a NoAuth provider's
 		// `rotateStrategy` means pool rotation, so counting rotation usage for
 		// a keyed provider would refuse deletion of pools nobody rotates over.
 		if db.IsProxyPoolRotation(strat.ProxyRotateStrategy) && providers.IsNoAuthProvider(provider) {
-			rotating = true
+			rotatingProviders = append(rotatingProviders, provider)
 		}
 		if strat.ProxyPoolID != "" && strat.ProxyPoolID != "__none__" {
 			boundCounts[strat.ProxyPoolID]++
 		}
 	}
-	if rotating {
-		// Rotation draws from every active pool, so each one counts as in use —
-		// but only when nothing else already counts it. A pinned pool must not
-		// read as two bindings, and a provider rotating over the pool it also
-		// pins is still one binding.
-		for _, id := range h.Repo.ActivePoolIDs() {
+	for _, provider := range rotatingProviders {
+		// Rotation draws from active pools visible to this provider, so pools
+		// scoped exclusively to another provider (e.g. agnes) are not marked
+		// bound by unrelated NoAuth rotation.
+		for _, id := range h.Repo.ActivePoolIDsForProvider(provider) {
 			if boundCounts[id] == 0 {
 				boundCounts[id] = 1
 			}
@@ -88,10 +87,21 @@ func isPoolRotationStrategy(s string) bool {
 // HandleGetProxyPools handles GET /api/proxy-pools.
 func (h *DashboardHandler) HandleGetProxyPools(w http.ResponseWriter, r *http.Request) {
 	includeUsage := r.URL.Query().Get("includeUsage") == "true"
+	providerFilter := strings.TrimSpace(r.URL.Query().Get("provider"))
 	pools, err := h.Repo.ListProxyPools()
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if providerFilter != "" {
+		filtered := make([]map[string]any, 0, len(pools))
+		for _, p := range pools {
+			scope, _ := p["providerScope"].(string)
+			if db.PoolVisibleForProvider(scope, providerFilter) {
+				filtered = append(filtered, p)
+			}
+		}
+		pools = filtered
 	}
 
 	if includeUsage {
@@ -119,14 +129,15 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 	defer r.Body.Close()
 
 	var req struct {
-		Name        string   `json:"name"`
-		ProxyURL    string   `json:"proxyUrl"`
-		URLs        []string `json:"urls"`
-		Type        string   `json:"type"`
-		NoProxy     string   `json:"noProxy"`
-		StrictProxy bool     `json:"strictProxy"`
-		IsActive    bool     `json:"isActive"`
-		RelayToken  string   `json:"relayToken"`
+		Name          string   `json:"name"`
+		ProxyURL      string   `json:"proxyUrl"`
+		URLs          []string `json:"urls"`
+		Type          string   `json:"type"`
+		NoProxy       string   `json:"noProxy"`
+		StrictProxy   bool     `json:"strictProxy"`
+		IsActive      bool     `json:"isActive"`
+		RelayToken    string   `json:"relayToken"`
+		ProviderScope string   `json:"providerScope"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -145,12 +156,13 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 	}
 
 	poolData := db.ProxyPoolData{
-		Name:        req.Name,
-		ProxyURL:    req.ProxyURL,
-		NoProxy:     req.NoProxy,
-		Type:        req.Type,
-		StrictProxy: req.StrictProxy,
-		RelayToken:  req.RelayToken,
+		Name:          req.Name,
+		ProxyURL:      req.ProxyURL,
+		NoProxy:       req.NoProxy,
+		Type:          req.Type,
+		StrictProxy:   req.StrictProxy,
+		ProviderScope: db.NormalizePoolProviderScope(req.ProviderScope),
+		RelayToken:    req.RelayToken,
 	}
 
 	created, err := h.Repo.InsertProxyPool(poolData)

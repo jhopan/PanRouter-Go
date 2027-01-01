@@ -197,6 +197,12 @@ type SettingsData struct {
 	UptimeKumaEnabled  bool   `json:"uptimeKumaEnabled,omitempty"`
 	UptimeKumaPushURL  string `json:"uptimeKumaPushUrl,omitempty"`
 	UptimeKumaInterval int    `json:"uptimeKumaInterval,omitempty"`
+	// AgnesCooldownURL optionally overrides the derived http://<relay-ip>:3210
+	// endpoint for Agnes per-relay cooldown signalling.
+	AgnesCooldownURL string `json:"agnesCooldownUrl,omitempty"`
+	// AgnesTriggerToken is the bearer secret for /v1/agnes/cooldown; json:"-"
+	// ensures it is never serialized if SettingsData is marshaled.
+	AgnesTriggerToken string `json:"-"`
 }
 
 // ProviderThinking is one provider's operator reasoning override, mirroring

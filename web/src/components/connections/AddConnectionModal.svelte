@@ -5,6 +5,7 @@
   // Workers AI, Ollama host, Region) and Save/Cancel footer.
   import Button from '../../lib/ui/Button.svelte'
   import { api, type CreateConnectionPayload, type ProxyPool } from '../../api/client'
+  import { filterPoolsForProvider } from '../../lib/proxyScope'
   import { PROVIDER_CATALOG } from '../../lib/providers'
   import { planBulkAdd } from '../../lib/bulk-add'
 
@@ -429,6 +430,7 @@
   let nameOptional = $derived(
     isOllamaLocal || providerId === 'gemini-web' || providerId === 'chatgpt-web' || providerId === 'grok-web'
   )
+  let visibleProxyPools = $derived(filterPoolsForProvider(proxyPools, providerId))
   let saveDisabled = $derived(
     saving ||
       (!formName.trim() && !nameOptional) ||
@@ -1291,7 +1293,7 @@
                   class={selectCls}
                 >
                   <option value={NONE_PROXY_POOL_VALUE}>None</option>
-                  {#each proxyPools as pool (pool.id)}
+                  {#each visibleProxyPools as pool (pool.id)}
                     <option value={pool.id}>{pool.name}</option>
                   {/each}
                 </select>
@@ -1301,7 +1303,7 @@
               </div>
             </div>
 
-            {#if proxyPools.length === 0}
+            {#if visibleProxyPools.length === 0}
               <p class="text-xs text-text-muted">
                 No active proxy pools available. Create one in Proxy Pools page first.
               </p>

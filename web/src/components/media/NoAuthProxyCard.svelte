@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api } from '../../api/client'
+  import { filterPoolsForProvider } from '../../lib/proxyScope'
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
 
@@ -30,7 +31,8 @@
       api.getSettings(),
     ]).then(([poolData, settingsData]) => {
       if (cancelled) return
-      proxyPools = (poolData as any)?.proxyPools || poolData || []
+      const loaded = (poolData as any)?.proxyPools || poolData || []
+      proxyPools = filterPoolsForProvider(loaded, providerId)
       const override = (settingsData?.providerStrategies || {})[providerId] || {}
       proxyPoolId = override.proxyPoolId || NONE_PROXY_POOL_VALUE
       rotateStrategy = override.rotateStrategy || 'none'

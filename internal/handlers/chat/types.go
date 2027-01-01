@@ -84,6 +84,10 @@ type ChatHandler struct {
 	// SessionAffinity pins client sessions to upstream connection accounts.
 	sessionAffinityMu sync.Mutex
 	SessionAffinity   *SessionAffinityStore
+	// agnesCooldown tracks 15m per-relay cooldowns reported to the private
+	// Agnes WARP relay endpoint (/v1/agnes/cooldown).
+	agnesCooldownMu sync.Mutex
+	agnesCooldown   *agnesCooldownStore
 }
 
 // Type aliases for shared types

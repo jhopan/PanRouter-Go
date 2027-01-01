@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -58,7 +59,7 @@ func writePlainError(w http.ResponseWriter, status int, message string) {
 // returned, only stored. The read path and the write path both go through
 // sanitizeSettings, so this one entry covers GET /api/settings and the echo that
 // PUT/PATCH answers with.
-var secretSettingKeys = []string{"password", "oidcClientSecret", "audit_chain_key"}
+var secretSettingKeys = []string{"password", "oidcClientSecret", "audit_chain_key", "agnesTriggerToken"}
 
 // HandleGetSettings handles GET /api/settings.
 // Reads raw settings data map minus secret keys, mirroring the Next dashboard.
@@ -146,12 +147,17 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	// White-label branding is rendered by the sidebar, so the stored shape is
 	// normalized here the same way the sidebar ids are (whitelabel.go).
 	applyWhitelabelUpdate(updates)
+	if err := validateAgnesCooldownSettings(updates); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// The GitHub backup token is written only through POST /api/backup/config.
 	// A settings write that carries a dbBackup block without one preserves the
 	// stored value, so saving an unrelated setting from a page whose form never
 	// received the token cannot silently disable backups (upstream's
 	// mass-assignment guard for SECRET_SETTING_PATHS).
 	h.preserveBackupToken(updates)
+	h.preserveAgnesTriggerToken(updates)
 
 	// Clearing appLogoUrl removes the uploaded file with it. The previous value
 	// is read before the write so the path is known, and the file is removed
@@ -543,11 +549,51 @@ func sanitizeSettings(raw map[string]any) map[string]any {
 		stripped["githubTokenConfigured"] = token != ""
 		out["dbBackup"] = stripped
 	}
+	agnesToken, _ := raw["agnesTriggerToken"].(string)
+	out["agnesTriggerTokenConfigured"] = agnesToken != "" || strings.TrimSpace(os.Getenv("AGNES_TRIGGER_TOKEN")) != ""
 	sanitizeNavVisibility(out)
 	sanitizeDisplayCurrency(out)
 	sanitizeWhitelabel(out)
 	out["hasPassword"] = hasPassword
 	return out
+}
+
+func validateAgnesCooldownSettings(updates map[string]any) error {
+	if rawTok, present := updates["agnesTriggerToken"]; present && rawTok != nil {
+		tok, ok := rawTok.(string)
+		if !ok {
+			return errors.New("agnesTriggerToken must be a string")
+		}
+		if tok != "" && (len(tok) < 32 || strings.ContainsAny(tok, "\r\n")) {
+			return errors.New("agnesTriggerToken must be at least 32 characters without line breaks")
+		}
+	}
+	if rawURL, present := updates["agnesCooldownUrl"]; present && rawURL != nil {
+		uStr, ok := rawURL.(string)
+		if !ok {
+			return errors.New("agnesCooldownUrl must be a string")
+		}
+		if trimmed := strings.TrimSpace(uStr); trimmed != "" {
+			parsed, err := url.Parse(trimmed)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return errors.New("agnesCooldownUrl must be a valid http or https URL")
+			}
+		}
+	}
+	return nil
+}
+
+func (h *DashboardHandler) preserveAgnesTriggerToken(updates map[string]any) {
+	if _, present := updates["agnesTriggerToken"]; present {
+		return
+	}
+	raw, err := h.Repo.GetSettingsRaw()
+	if err != nil {
+		return
+	}
+	if stored, ok := raw["agnesTriggerToken"].(string); ok && stored != "" {
+		updates["agnesTriggerToken"] = stored
+	}
 }
 
 // stripSecretSettings copies settings and drops every secret key, reusing

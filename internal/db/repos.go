@@ -20,10 +20,11 @@ import (
 type Repo struct {
 	db *sql.DB
 
-	// activePoolIDs caches ActivePoolIDs. It lives on the Repo rather than in
-	// package state because the answer belongs to one database: two Repos over
-	// different handles would otherwise read each other's pool list.
-	activePoolIDs atomic.Value // *[]string
+	// activePoolEntries caches active proxy pool IDs with their providerScope.
+	// It lives on the Repo rather than in package state because the answer
+	// belongs to one database: two Repos over different handles would otherwise
+	// read each other's pool list.
+	activePoolEntries atomic.Value // *[]activePoolEntry
 	// jbRules caches the resolved jailbreak configuration (exact bindings,
 	// presets, keyword and exclude rules) as one immutable snapshot, so a
 	// request resolves injection without querying or compiling anything.

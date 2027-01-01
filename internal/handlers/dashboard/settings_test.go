@@ -779,3 +779,62 @@ func TestSettingsNeverReturnTheAuditChainKey(t *testing.T) {
 		t.Fatalf("stored audit chain key has %d bytes, want 32", len(stored))
 	}
 }
+
+func TestSettingsAgnesTriggerToken_RedactedPreservedAndValidated(t *testing.T) {
+	t.Setenv("AGNES_TRIGGER_TOKEN", "")
+	repo, cleanup := setupSettingsTestDB(t)
+	defer cleanup()
+	router := setupTestRouter(repo)
+
+	// Too-short token is rejected.
+	shortReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"agnesTriggerToken":"short"}`))
+	shortReq.Header.Set("Content-Type", "application/json")
+	shortRec := httptest.NewRecorder()
+	router.ServeHTTP(shortRec, shortReq)
+	if shortRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short agnesTriggerToken, got %d: %s", shortRec.Code, shortRec.Body.String())
+	}
+
+	secret := "agnes-trigger-secret-token-32-chars-min!"
+	saveReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"agnesTriggerToken":"`+secret+`","agnesCooldownUrl":"http://100.109.183.101:3210"}`))
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveRec := httptest.NewRecorder()
+	router.ServeHTTP(saveRec, saveReq)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings = %d: %s", saveRec.Code, saveRec.Body.String())
+	}
+	if strings.Contains(saveRec.Body.String(), secret) {
+		t.Fatalf("PUT /api/settings leaked agnesTriggerToken")
+	}
+
+	getRec := httptest.NewRecorder()
+	router.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings = %d", getRec.Code)
+	}
+	if strings.Contains(getRec.Body.String(), secret) {
+		t.Fatalf("GET /api/settings leaked agnesTriggerToken")
+	}
+	if !strings.Contains(getRec.Body.String(), `"agnesTriggerTokenConfigured":true`) {
+		t.Fatalf("GET /api/settings missing agnesTriggerTokenConfigured:true: %s", getRec.Body.String())
+	}
+
+	// Unrelated settings write must preserve the stored secret.
+	otherReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"requireLogin":false}`))
+	otherReq.Header.Set("Content-Type", "application/json")
+	otherRec := httptest.NewRecorder()
+	router.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("unrelated PUT /api/settings = %d", otherRec.Code)
+	}
+	s, err := repo.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	if s.AgnesTriggerToken != secret {
+		t.Fatalf("AgnesTriggerToken = %q, want preserved", s.AgnesTriggerToken)
+	}
+	if s.AgnesCooldownURL != "http://100.109.183.101:3210" {
+		t.Fatalf("AgnesCooldownURL = %q, want http://100.109.183.101:3210", s.AgnesCooldownURL)
+	}
+}

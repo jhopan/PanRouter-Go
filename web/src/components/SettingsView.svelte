@@ -26,19 +26,36 @@
   } = $props()
 
   let formData = $state<Settings>({})
+  let agnesTriggerTokenInput = $state('')
+  let clearAgnesTriggerToken = $state(false)
   let isSaving = $state(false)
   let resetProvider = $state('antigravity')
   let isResetting = $state(false)
   let isClearingAll = $state(false)
 
   $effect(() => {
-    formData = { ...settings }
+    const { agnesTriggerToken: _drop, agnesTriggerTokenConfigured: _flag, ...rest } = settings
+    formData = { ...rest }
+    agnesTriggerTokenInput = ''
+    clearAgnesTriggerToken = false
   })
 
   async function handleSave() {
     try {
       isSaving = true
-      await api.updateSettings(formData)
+      const payload: Settings = { ...formData }
+      delete payload.agnesTriggerTokenConfigured
+      const tok = agnesTriggerTokenInput.trim()
+      if (tok) {
+        payload.agnesTriggerToken = tok
+      } else if (clearAgnesTriggerToken) {
+        payload.agnesTriggerToken = ''
+      } else {
+        delete payload.agnesTriggerToken
+      }
+      await api.updateSettings(payload)
+      agnesTriggerTokenInput = ''
+      clearAgnesTriggerToken = false
       onRefresh()
       alert('System configuration and token savers updated successfully!')
     } catch (err) {
@@ -302,6 +319,72 @@
         <span>Clear all flags (all providers)</span>
       </button>
     </div>
+    <!-- Agnes WARP Relay Cooldown -->
+    <div class="p-6 rounded-xl bg-surface border border-border space-y-4 shadow-xl lg:col-span-2">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <Lock class="w-4 h-4 text-brand-500" />
+          <h3 class="font-headline text-sm font-bold text-text-main">Agnes WARP Relay Cooldown (:3210)</h3>
+        </div>
+        <span
+          class="font-code text-[10px] px-2 py-0.5 rounded border {settings.agnesTriggerTokenConfigured
+            ? 'text-success bg-success/10 border-success/20'
+            : 'text-text-muted bg-surface-2 border-border'}"
+        >
+          {settings.agnesTriggerTokenConfigured ? 'Token Configured' : 'Not Configured'}
+        </span>
+      </div>
+
+      <p class="font-body text-xs text-text-muted">
+        Bearer secret for <code class="font-code text-info">/v1/agnes/cooldown</code> on WARP relays. Stored write-only; leave blank to keep the existing token.
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="space-y-1.5">
+          <label for="agnesTriggerTokenInput" class="block font-code text-[11px] uppercase text-text-muted">
+            Agnes Trigger Token (min 32 chars)
+          </label>
+          <input
+            id="agnesTriggerTokenInput"
+            type="password"
+            autocomplete="off"
+            bind:value={agnesTriggerTokenInput}
+            disabled={clearAgnesTriggerToken}
+            placeholder={settings.agnesTriggerTokenConfigured
+              ? 'Saved — enter new token to replace'
+              : 'Paste AGNES_TRIGGER_TOKEN (or set via .env)'}
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border font-code text-xs text-text-main focus:outline-none focus:border-brand-500 disabled:opacity-50"
+          />
+          {#if settings.agnesTriggerTokenConfigured}
+            <label class="flex items-center gap-2 text-[11px] text-text-muted cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                bind:checked={clearAgnesTriggerToken}
+                class="w-3.5 h-3.5 accent-brand-500 cursor-pointer"
+              />
+              <span>Clear saved database token</span>
+            </label>
+          {/if}
+        </div>
+
+        <div class="space-y-1.5">
+          <label for="agnesCooldownUrlInput" class="block font-code text-[11px] uppercase text-text-muted">
+            Agnes Cooldown URL Override (optional)
+          </label>
+          <input
+            id="agnesCooldownUrlInput"
+            type="url"
+            bind:value={formData.agnesCooldownUrl}
+            placeholder="Auto-derived http://<tailscale-ip>:3210"
+            class="w-full px-3 py-2 rounded-lg bg-bg border border-border font-code text-xs text-text-main focus:outline-none focus:border-brand-500"
+          />
+          <p class="text-[11px] text-text-subtle">
+            Leave empty to use each Agnes relay pool's Tailscale IP on port 3210.
+          </p>
+        </div>
+      </div>
+    </div>
+
     <!-- Card 3: Model Health -->
     <div class="p-6 rounded-xl bg-surface border border-border space-y-4 shadow-xl lg:col-span-2">
       <div class="flex items-center gap-2">

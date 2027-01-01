@@ -30,7 +30,17 @@ func parseSettings(rawData string) (*SettingsData, bool) {
 	applyCapacityAdapters(s, raw)
 	applyProviderOverrides(s, raw)
 	applySeatAttemptBudget(s, raw)
+	applyAgnesCooldownSettings(s, raw)
 	return s, true
+}
+
+func applyAgnesCooldownSettings(s *SettingsData, raw map[string]any) {
+	if u := handlerutil.GetString(raw, "agnesCooldownUrl"); u != "" {
+		s.AgnesCooldownURL = u
+	}
+	if tok := handlerutil.GetString(raw, "agnesTriggerToken"); tok != "" {
+		s.AgnesTriggerToken = tok
+	}
 }
 
 func applySeatAttemptBudget(s *SettingsData, raw map[string]any) {
