@@ -88,4 +88,45 @@ describe('proxyBadgeInfo', () => {
     ])
     expect(info.maskedProxyUrl).toBe('not a url')
   })
+
+  test('auto-assigned Agnes block pool names the relay without a pin', () => {
+    const info = proxyBadgeInfo(
+      {
+        providerSpecificData: {},
+        autoProxyPoolId: 'pool-1',
+        autoProxyPoolName: 'Warp Agnes 1'
+      },
+      [pool({ id: 'pool-1', name: 'Warp Agnes 1', proxyUrl: 'http://100.70.123.73:3101' })]
+    )
+    expect(info.hasAnyProxy).toBe(true)
+    expect(info.isAuto).toBe(true)
+    expect(info.variant).toBe('success')
+    expect(info.displayText).toBe('Auto: Warp Agnes 1')
+    expect(info.maskedProxyUrl).toBe('http://100.70.123.73:3101')
+  })
+
+  test('explicit pin wins over the auto block pool', () => {
+    const info = proxyBadgeInfo(
+      {
+        providerSpecificData: { proxyPoolId: 'pool-2' },
+        autoProxyPoolId: 'pool-1',
+        autoProxyPoolName: 'Warp Agnes 1'
+      },
+      [
+        pool({ id: 'pool-1', name: 'Warp Agnes 1' }),
+        pool({ id: 'pool-2', name: 'Warp Agnes 2' })
+      ]
+    )
+    expect(info.isAuto).toBe(false)
+    expect(info.displayText).toBe('Pool: Warp Agnes 2')
+  })
+
+  test('auto pool missing from the list is an error badge with its name', () => {
+    const info = proxyBadgeInfo(
+      { providerSpecificData: {}, autoProxyPoolId: 'pool-gone', autoProxyPoolName: 'Warp Agnes 2' },
+      []
+    )
+    expect(info.variant).toBe('error')
+    expect(info.displayText).toBe('Auto: Warp Agnes 2 (inactive/missing)')
+  })
 })

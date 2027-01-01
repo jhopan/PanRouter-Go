@@ -36,7 +36,6 @@ const (
 	agnesCooldownMaxEntries      = 128
 	agnesCooldownHTTPTimeout     = 3 * time.Second
 	agnesCooldownMaxResponseSize = 16 * 1024
-	agnesAccountBlockSize        = 5
 	agnesBriefBurstWaitCap       = 10 * time.Second
 )
 
@@ -422,25 +421,10 @@ func (h *ChatHandler) reportAgnesFreeUserRateLimit(ctx context.Context, poolID s
 }
 
 func connPinnedProxyPoolID(conn *models.ProviderConnection) string {
-	if conn == nil || conn.Data == "" {
+	if conn == nil {
 		return ""
 	}
-	var parsed struct {
-		ProxyPoolID          string         `json:"proxyPoolId"`
-		ProviderSpecificData map[string]any `json:"providerSpecificData"`
-	}
-	if err := json.Unmarshal([]byte(conn.Data), &parsed); err != nil {
-		return ""
-	}
-	if parsed.ProxyPoolID != "" && parsed.ProxyPoolID != "__none__" {
-		return parsed.ProxyPoolID
-	}
-	if parsed.ProviderSpecificData != nil {
-		if id, ok := parsed.ProviderSpecificData["proxyPoolId"].(string); ok && id != "" && id != "__none__" {
-			return id
-		}
-	}
-	return ""
+	return db.ConnectionPinnedProxyPoolID(conn.Data)
 }
 
 // agnesBlockPoolMap assigns active, non-banned, unpinned Agnes connections to
@@ -460,27 +444,7 @@ func (h *ChatHandler) agnesBlockPoolMap(provider string) map[string]string {
 	if err != nil || len(conns) == 0 {
 		return nil
 	}
-	now := time.Now()
-	out := make(map[string]string, len(conns))
-	fallbackIdx := 0
-	for _, c := range conns {
-		if c == nil || c.IsActive != 1 {
-			continue
-		}
-		if _, _, banned := db.ConnectionBannedUntilAt(c.Data, now); banned {
-			continue
-		}
-		if connPinnedProxyPoolID(c) != "" {
-			continue
-		}
-		blockIdx := fallbackIdx
-		if c.Priority != nil && *c.Priority > 0 {
-			blockIdx = (*c.Priority - 1) / agnesAccountBlockSize
-		}
-		out[c.ID] = scopedPools[blockIdx%len(scopedPools)]
-		fallbackIdx++
-	}
-	return out
+	return db.AgnesBlockPoolMap(scopedPools, conns, time.Now())
 }
 
 func effectiveAgnesPoolForConn(conn *models.ProviderConnection, blockPools map[string]string) string {

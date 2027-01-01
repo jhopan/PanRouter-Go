@@ -4293,7 +4293,7 @@
                           title={proxyBadge.displayText}
                         >
                           <span class="size-1.5 rounded-full {proxyBadge.variant === 'success' ? 'bg-green-500' : 'bg-red-500'}"></span>
-                          Proxy
+                          {proxyBadge.isAuto ? proxyBadge.displayText : 'Proxy'}
                         </span>
                       {/if}
                       <!-- Last error tooltip -->
@@ -4346,12 +4346,14 @@
                     <!-- Proxy detail line: pool/legacy label, masked endpoint, no_proxy -->
                     {#if proxyBadge.hasAnyProxy}
                       <div class="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-                        <span
-                          class="max-w-full truncate text-[11px] text-text-muted sm:max-w-[420px]"
-                          title={proxyBadge.displayText}
-                        >
-                          {proxyBadge.displayText}
-                        </span>
+                        {#if !proxyBadge.isAuto}
+                          <span
+                            class="max-w-full truncate text-[11px] text-text-muted sm:max-w-[420px]"
+                            title={proxyBadge.displayText}
+                          >
+                            {proxyBadge.displayText}
+                          </span>
+                        {/if}
                         {#if proxyBadge.maskedProxyUrl}
                           <code
                             class="max-w-full truncate rounded bg-black/5 px-1 py-0.5 font-mono text-[10px] text-text-muted dark:bg-white/5 sm:max-w-[260px]"

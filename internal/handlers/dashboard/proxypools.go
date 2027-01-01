@@ -73,6 +73,49 @@ func (h *DashboardHandler) countProxyPoolBindings() map[string]int {
 	return boundCounts
 }
 
+// autoProxyPool is the block-assigned WARP relay shown on an Agnes account row
+// that has no explicit proxyPoolId pin.
+type autoProxyPool struct {
+	ID   string
+	Name string
+}
+
+// agnesAutoProxyPools returns the computed relay for every active, unpinned
+// Agnes connection. The chat path applies the same db.AgnesBlockPoolMap, so the
+// badge on the row names the relay that account actually egresses through.
+func (h *DashboardHandler) agnesAutoProxyPools() map[string]autoProxyPool {
+	if h.Repo == nil {
+		return nil
+	}
+	scoped := h.Repo.ActiveScopedPoolIDs("agnes")
+	if len(scoped) == 0 {
+		return nil
+	}
+	conns, err := h.Repo.GetProviderConnections("agnes", true)
+	if err != nil || len(conns) == 0 {
+		return nil
+	}
+	blocks := db.AgnesBlockPoolMap(scoped, conns, time.Now())
+	if len(blocks) == 0 {
+		return nil
+	}
+	names := make(map[string]string, len(scoped))
+	for _, id := range scoped {
+		if pool, pErr := h.Repo.GetProxyPool(id); pErr == nil && pool != nil {
+			names[id] = pool.Name
+		}
+	}
+	out := make(map[string]autoProxyPool, len(blocks))
+	for connID, poolID := range blocks {
+		name := names[poolID]
+		if name == "" {
+			name = poolID
+		}
+		out[connID] = autoProxyPool{ID: poolID, Name: name}
+	}
+	return out
+}
+
 // isPoolRotationStrategy mirrors the accepted pool-rotation values in the chat
 // package. Kept as a literal list rather than shared so the dashboard does not
 // import the handler it serves.

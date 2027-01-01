@@ -39,14 +39,26 @@ func (h *DashboardHandler) HandleGetConnections(w http.ResponseWriter, r *http.R
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	autoPools := h.agnesAutoProxyPools()
 	sanitized := make([]map[string]any, 0, len(conns))
 	for _, c := range conns {
 		if c == nil {
 			continue
 		}
-		sanitized = append(sanitized, sanitizeProviderConnection(c))
+		row := sanitizeProviderConnection(c)
+		attachAutoProxyPool(row, c.ID, autoPools)
+		sanitized = append(sanitized, row)
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, sanitized)
+}
+
+// attachAutoProxyPool adds the block-assigned Agnes relay to a sanitized row so
+// the dashboard can name the pool an unpinned Agnes account egresses through.
+func attachAutoProxyPool(row map[string]any, connID string, auto map[string]autoProxyPool) {
+	if ap, ok := auto[connID]; ok {
+		row["autoProxyPoolId"] = ap.ID
+		row["autoProxyPoolName"] = ap.Name
+	}
 }
 
 // HandleGetProvidersClient handles GET /api/providers and GET /api/providers/client.
@@ -129,9 +141,12 @@ func (h *DashboardHandler) HandleGetProvidersClient(w http.ResponseWriter, r *ht
 		end = total
 	}
 	pageConns := accountFiltered[start:end]
+	autoPools := h.agnesAutoProxyPools()
 	sanitized := make([]map[string]any, 0, len(pageConns))
 	for _, c := range pageConns {
-		sanitized = append(sanitized, sanitizeProviderConnection(c))
+		row := sanitizeProviderConnection(c)
+		attachAutoProxyPool(row, c.ID, autoPools)
+		sanitized = append(sanitized, row)
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"connections":     sanitized,

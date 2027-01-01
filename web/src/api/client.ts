@@ -71,6 +71,9 @@ export interface ProviderConnection {
   mediaEnabled?: boolean
   isMediaActive?: boolean
   disabledKinds?: string[]
+  /** Block-assigned pool for an unpinned Agnes connection (computed server-side). */
+  autoProxyPoolId?: string | null
+  autoProxyPoolName?: string | null
   providerSpecificData?: {
     assignedModel?: string | null
     disabledKinds?: string[]

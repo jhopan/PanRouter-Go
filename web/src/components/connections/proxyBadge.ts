@@ -5,7 +5,9 @@ export interface ProxyBadgeInfo {
   hasAnyProxy: boolean
   /** 'success' when bound to an active pool, 'error' for inactive/missing pools and legacy proxies. */
   variant: 'success' | 'error'
-  /** "Pool: <name>" / "Pool: <id> (inactive/missing)" / "Legacy: <url>". */
+  /** True when the pool came from the Agnes automatic 5-account block, not a pin. */
+  isAuto: boolean
+  /** "Pool: <name>" / "Auto: <name>" / "Legacy: <url>". */
   displayText: string
   /** Endpoint with credentials and path stripped, e.g. "http://proxy.example.com:8080". */
   maskedProxyUrl: string
@@ -20,18 +22,32 @@ export interface ProxyBadgeInfo {
  *   missing/inactive pool or a legacy proxy, default otherwise.
  * The endpoint is masked via `new URL()` (protocol + hostname + port only) so
  * proxy credentials never reach the dashboard.
+ *
+ * An unpinned Agnes connection carries `autoProxyPoolId` from the server: the
+ * 5-account block relay it egresses through. It renders as "Auto: <name>" so the
+ * row names its relay without the pool being pinned on it.
  */
 export function proxyBadgeInfo(
-  conn: Pick<ProviderConnection, 'providerSpecificData'>,
+  conn: Pick<ProviderConnection, 'providerSpecificData'> & {
+    autoProxyPoolId?: string | null
+    autoProxyPoolName?: string | null
+  },
   pools: ProxyPool[] = []
 ): ProxyBadgeInfo {
   const psd = (conn.providerSpecificData as Record<string, unknown> | undefined) || {}
   const poolId = typeof psd.proxyPoolId === 'string' && psd.proxyPoolId ? psd.proxyPoolId : null
-  const pool = poolId ? pools.find((p) => p.id === poolId) || null : null
+  const autoPoolId =
+    !poolId && typeof conn.autoProxyPoolId === 'string' && conn.autoProxyPoolId
+      ? conn.autoProxyPoolId
+      : null
+  const effectivePoolId = poolId || autoPoolId
+  const pool = effectivePoolId ? pools.find((p) => p.id === effectivePoolId) || null : null
+  const autoName =
+    typeof conn.autoProxyPoolName === 'string' && conn.autoProxyPoolName ? conn.autoProxyPoolName : ''
 
   const legacyUrl = typeof psd.connectionProxyUrl === 'string' ? psd.connectionProxyUrl : ''
   const hasLegacyProxy = psd.connectionProxyEnabled === true && !!legacyUrl
-  const hasAnyProxy = !!poolId || hasLegacyProxy
+  const hasAnyProxy = !!effectivePoolId || hasLegacyProxy
 
   const rawProxyUrl = pool?.proxyUrl || legacyUrl
   let maskedProxyUrl = ''
@@ -44,14 +60,20 @@ export function proxyBadgeInfo(
     }
   }
 
+  let displayText = `Legacy: ${legacyUrl}`
+  if (pool) {
+    displayText = `${autoPoolId ? 'Auto' : 'Pool'}: ${pool.name}`
+  } else if (autoPoolId) {
+    displayText = `Auto: ${autoName || autoPoolId} (inactive/missing)`
+  } else if (poolId) {
+    displayText = `Pool: ${poolId} (inactive/missing)`
+  }
+
   return {
     hasAnyProxy,
     variant: pool?.isActive === true ? 'success' : 'error',
-    displayText: pool
-      ? `Pool: ${pool.name}`
-      : poolId
-        ? `Pool: ${poolId} (inactive/missing)`
-        : `Legacy: ${legacyUrl}`,
+    isAuto: !!autoPoolId,
+    displayText,
     maskedProxyUrl,
     noProxyText:
       pool?.noProxy || (typeof psd.connectionNoProxy === 'string' ? psd.connectionNoProxy : '')
