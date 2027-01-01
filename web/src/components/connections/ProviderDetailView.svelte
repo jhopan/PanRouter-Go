@@ -57,6 +57,13 @@
   } from './types'
   import { isBannedConnection, appealUrl } from '../../lib/ban'
   import { proxyBadgeInfo } from './proxyBadge'
+  import { filterPoolsForProvider } from '../../lib/proxyScope'
+  import {
+    assignedProxyPoolId,
+    resolveApplyProxyTargets,
+    toggleSelectionWithRange,
+    type ApplyProxyScope,
+  } from './bulkProxy'
   import {
     formatCheckAllSummary,
     getBlockedModelIds,
@@ -557,14 +564,22 @@
   let thinkingLevel = $state('auto')
 
   // Proxy Pools
-  let proxyPools = $state<ProxyPool[]>([])
+  let rawProxyPools = $state<ProxyPool[]>([])
+  let proxyPools = $derived(filterPoolsForProvider(rawProxyPools, providerId))
   let activeProxyPools = $derived(proxyPools.filter((p) => p.isActive))
 
   // Selection state
   let selectedConnIds = $state<string[]>([])
+  let lastSelectedConnId = $state<string | null>(null)
+  let pendingShiftSelect = $state(false)
   let isAllSelected = $derived(
     providerConnections.length > 0 && selectedConnIds.length === providerConnections.length
   )
+  $effect(() => {
+    void providerId
+    selectedConnIds = []
+    lastSelectedConnId = null
+  })
 
   // One-by-One Health Check state
   // ONE_BY_ONE_DELAY_MS mirrors upstream: a pause between connections so a
@@ -800,10 +815,28 @@
   // Non-null while a reorder request is in flight; the chevrons disable on it
   // so a second click cannot fire a swap computed from a stale list.
   let reorderingConnId = $state<string | null>(null)
-  // Bulk-apply progress + abort flag for the Apply Proxy modal.
+  // Bulk-apply target scope ("selected" | "unassigned" | "all") + optional first-N limit.
+  let applyProxyScope = $state<ApplyProxyScope>('all')
+  let applyProxyFirstN = $state('')
   let applyProxyDone = $state(0)
   let applyProxyAbort = $state(false)
   let proxyPoolSearch = $state('')
+
+  let unassignedProxyConnections = $derived(
+    providerConnections.filter((c) => assignedProxyPoolId(c) === null)
+  )
+  let parsedApplyProxyFirstN = $derived.by(() => {
+    const n = Number.parseInt(applyProxyFirstN.trim(), 10)
+    return Number.isFinite(n) && n > 0 ? n : null
+  })
+  let applyProxyTargets = $derived(
+    resolveApplyProxyTargets(
+      providerConnections,
+      selectedConnIds,
+      applyProxyScope,
+      parsedApplyProxyFirstN
+    )
+  )
 
   let filteredProxyPools = $derived.by(() => {
     const q = proxyPoolSearch.trim().toLowerCase()
@@ -1041,7 +1074,7 @@
       disabledModelIds = modelsData.disabledModelIds
       modelAliases = aliasesData?.aliases || {}
       settings = settingsData
-      proxyPools = poolsData
+      rawProxyPools = poolsData
       modelCaps = capsMerged
 
       // Suggested free models from the provider's public catalog (if configured in upstream registry).
@@ -1313,21 +1346,22 @@
     }
   }
 
-  // Selection handlers
+  // Selection handlers (supports Shift+Click contiguous range selection across visible tab rows)
   function toggleSelectAll() {
     if (isAllSelected) {
       selectedConnIds = []
+      lastSelectedConnId = null
     } else {
       selectedConnIds = providerConnections.map((c) => c.id)
     }
   }
 
-  function toggleSelect(id: string) {
-    if (selectedConnIds.includes(id)) {
-      selectedConnIds = selectedConnIds.filter((x) => x !== id)
-    } else {
-      selectedConnIds = [...selectedConnIds, id]
-    }
+  function toggleSelect(id: string, shiftKey = false) {
+    const orderedIds = tabConnections.map((c) => c.id)
+    const res = toggleSelectionWithRange(selectedConnIds, orderedIds, lastSelectedConnId, id, shiftKey)
+    selectedConnIds = res.selected
+    lastSelectedConnId = res.anchorId
+    pendingShiftSelect = false
   }
 
   async function handleDeleteSelected() {
@@ -1564,28 +1598,38 @@
   // running counter is shown in the modal: with 100+ connections a sequential
   // loop is slow enough that the previous label-less "Applying..." read as a
   // hang.
+  function openApplyProxyModal() {
+    if (selectedConnIds.length > 0) {
+      applyProxyScope = 'selected'
+    } else {
+      applyProxyScope = 'all'
+    }
+    applyProxyFirstN = ''
+    proxyPoolSearch = ''
+    showApplyProxyModal = true
+  }
+
   async function applyProxyAssignments(assignments: Array<{ id: string; poolId: string | null }>) {
+    if (assignments.length === 0) {
+      alert('No matching connections selected.')
+      return
+    }
     isApplyingProxy = true
     applyProxyAbort = false
     applyProxyDone = 0
-    let failed = 0
     try {
-      for (const assignment of assignments) {
-        if (applyProxyAbort) break
-        try {
-          await api.updateConnection(assignment.id, proxyAssignmentPayload(assignment.poolId))
-        } catch {
-          failed++
-        }
-        applyProxyDone++
+      await api.bulkUpdateConnectionProxy({
+        assignments: assignments.map((a) => ({ id: a.id, proxyPoolId: a.poolId }))
+      })
+      applyProxyDone = assignments.length
+      if (applyProxyScope === 'selected') {
+        selectedConnIds = []
+        lastSelectedConnId = null
       }
       onRefresh()
       showApplyProxyModal = false
-      if (applyProxyAbort) {
-        alert(`Cancelled after ${applyProxyDone} of ${assignments.length} connection(s).`)
-      } else if (failed > 0) {
-        alert(`Updated with ${failed} failed request(s).`)
-      }
+    } catch (err) {
+      alert(`Failed to update proxy: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       isApplyingProxy = false
       applyProxyAbort = false
@@ -1602,7 +1646,7 @@
 
   async function handleApplyProxyPool(poolId: string | null) {
     await applyProxyAssignments(
-      providerConnections.map((c) => ({ id: c.id, poolId }))
+      applyProxyTargets.map((c) => ({ id: c.id, poolId }))
     )
   }
 
@@ -1613,7 +1657,7 @@
     }
     // One-to-one (rotate): connection i gets active pool i, wrapping around.
     await applyProxyAssignments(
-      providerConnections.map((c, i) => ({
+      applyProxyTargets.map((c, i) => ({
         id: c.id,
         poolId: activeProxyPools[i % activeProxyPools.length].id
       }))
@@ -3793,11 +3837,13 @@
         {#if providerConnections.length > 0 && proxyPools.length > 0}
           <button
             type="button"
-            onclick={() => (showApplyProxyModal = true)}
-            class="inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 ease-out cursor-pointer active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed bg-surface-2 hover:bg-surface-3 text-text-main border border-border h-7 px-3 text-xs rounded-[8px]"
+            onclick={openApplyProxyModal}
+            class="inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 ease-out cursor-pointer active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed h-7 px-3 text-xs rounded-[8px] {selectedConnIds.length > 0
+              ? 'bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30'
+              : 'bg-surface-2 hover:bg-surface-3 text-text-main border border-border'}"
           >
             <span class="material-symbols-outlined text-[18px]">lan</span>
-            Apply Proxy
+            {selectedConnIds.length > 0 ? `Apply Proxy (${selectedConnIds.length})` : 'Apply Proxy'}
           </button>
         {/if}
 
@@ -4068,7 +4114,11 @@
               <input
                 type="checkbox"
                 checked={isSelected}
-                onchange={() => toggleSelect(conn.id)}
+                onpointerdown={(e) => {
+                  pendingShiftSelect = e.shiftKey
+                }}
+                onchange={() => toggleSelect(conn.id, pendingShiftSelect)}
+                title="Click to select, Shift+Click to select a range"
                 class="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
               />
             </div>
@@ -5699,7 +5749,7 @@
     <div class="relative flex max-h-[85vh] w-full flex-col bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-elev)] fade-in max-w-lg">
       <div class="flex shrink-0 items-center justify-between px-6 pt-5 pb-3 border-b border-border-subtle">
         <h2 class="text-lg font-semibold text-text-main">
-          Apply Proxy ({providerConnections.length} connections)
+          Apply Proxy ({applyProxyTargets.length} {applyProxyTargets.length === 1 ? 'connection' : 'connections'})
         </h2>
         <button
           type="button"
@@ -5712,6 +5762,70 @@
         </button>
       </div>
 
+      <!-- Target scope & optional First-N batch picker -->
+      <div class="shrink-0 space-y-2 border-b border-border-subtle bg-surface-2/40 px-6 py-3">
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if selectedConnIds.length > 0}
+            <button
+              type="button"
+              onclick={() => (applyProxyScope = 'selected')}
+              disabled={isApplyingProxy}
+              class="rounded-md px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer {applyProxyScope === 'selected'
+                ? 'bg-primary text-white border-primary'
+                : 'bg-surface border-border text-text-main hover:bg-surface-2'}"
+            >
+              Selected ({selectedConnIds.length})
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => (applyProxyScope = 'unassigned')}
+            disabled={isApplyingProxy || unassignedProxyConnections.length === 0}
+            class="rounded-md px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed {applyProxyScope === 'unassigned'
+              ? 'bg-primary text-white border-primary'
+              : 'bg-surface border-border text-text-main hover:bg-surface-2'}"
+          >
+            Unassigned ({unassignedProxyConnections.length})
+          </button>
+          <button
+            type="button"
+            onclick={() => (applyProxyScope = 'all')}
+            disabled={isApplyingProxy}
+            class="rounded-md px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer {applyProxyScope === 'all'
+              ? 'bg-primary text-white border-primary'
+              : 'bg-surface border-border text-text-main hover:bg-surface-2'}"
+          >
+            All ({providerConnections.length})
+          </button>
+        </div>
+
+        {#if applyProxyScope !== 'selected'}
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="text-text-muted">First:</span>
+            {#each ['', '5', '10'] as preset}
+              <button
+                type="button"
+                onclick={() => (applyProxyFirstN = preset)}
+                disabled={isApplyingProxy}
+                class="rounded px-2 py-0.5 border text-[11px] font-medium transition-colors cursor-pointer {applyProxyFirstN.trim() === preset
+                  ? 'bg-primary/15 text-primary border-primary/40'
+                  : 'bg-surface border-border text-text-muted hover:text-text-main'}"
+              >
+                {preset === '' ? 'All' : preset}
+              </button>
+            {/each}
+            <input
+              type="number"
+              min="1"
+              bind:value={applyProxyFirstN}
+              placeholder="Custom N"
+              disabled={isApplyingProxy}
+              class="w-20 rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-main focus:border-primary focus:outline-none"
+            />
+          </div>
+        {/if}
+      </div>
+
       <!-- The pool list scrolls on its own. With 100+ imported pools an
            unbounded list grew this centred panel past the viewport, which
            clipped the title and every action above the fold. -->
@@ -5719,26 +5833,26 @@
         <button
           type="button"
           onclick={handleApplyProxyRotate}
-          disabled={isApplyingProxy || activeProxyPools.length === 0}
+          disabled={isApplyingProxy || activeProxyPools.length === 0 || applyProxyTargets.length === 0}
           class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left border border-border hover:bg-surface-2 transition-colors disabled:opacity-50 cursor-pointer"
         >
           <span class="material-symbols-outlined text-primary text-lg">sync_alt</span>
           <div>
             <div class="text-xs font-medium text-text-main">One-to-one (rotate)</div>
-            <div class="text-[11px] text-text-muted">Distribute active proxy pools round-robin</div>
+            <div class="text-[11px] text-text-muted">Distribute active proxy pools across {applyProxyTargets.length} target(s)</div>
           </div>
         </button>
 
         <button
           type="button"
           onclick={() => handleApplyProxyPool(null)}
-          disabled={isApplyingProxy}
-          class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left border border-border hover:bg-surface-2 transition-colors cursor-pointer"
+          disabled={isApplyingProxy || applyProxyTargets.length === 0}
+          class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left border border-border hover:bg-surface-2 transition-colors disabled:opacity-50 cursor-pointer"
         >
           <span class="material-symbols-outlined text-red-500 text-lg">link_off</span>
           <div>
-            <div class="text-xs font-medium text-text-main">None (unbind all)</div>
-            <div class="text-[11px] text-text-muted">Remove proxy pool from connections</div>
+            <div class="text-xs font-medium text-text-main">None (unbind)</div>
+            <div class="text-[11px] text-text-muted">Remove proxy pool from {applyProxyTargets.length} target(s)</div>
           </div>
         </button>
 
@@ -5754,7 +5868,7 @@
           <button
             type="button"
             onclick={() => handleApplyProxyPool(pool.id)}
-            disabled={isApplyingProxy || !pool.isActive}
+            disabled={isApplyingProxy || !pool.isActive || applyProxyTargets.length === 0}
             class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left border border-border hover:bg-surface-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             <span class="material-symbols-outlined text-text-muted text-lg">lan</span>
@@ -5776,9 +5890,9 @@
       <div class="flex shrink-0 items-center justify-between gap-3 px-6 py-4 border-t border-border-subtle">
         <p class="text-xs text-text-muted" aria-live="polite">
           {#if isApplyingProxy}
-            Applying {applyProxyDone} / {providerConnections.length}…
+            Applying {applyProxyDone} / {applyProxyTargets.length}…
           {:else}
-            {filteredProxyPools.length} of {proxyPools.length} pools
+            {filteredProxyPools.length} of {proxyPools.length} pools · {applyProxyTargets.length} target(s)
           {/if}
         </p>
         <button

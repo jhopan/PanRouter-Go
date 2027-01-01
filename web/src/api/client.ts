@@ -62,6 +62,8 @@ export interface ProviderConnection {
   errorCode?: number | null
   rateLimitedUntil?: string | null
   quotaExhaustedUntil?: string | null
+  bannedUntil?: string | null
+  banReason?: string | null
   lastErrorModel?: string | null
   lastErrorSource?: 'chat' | null
   displayName?: string | null
@@ -406,6 +408,9 @@ export interface Settings {
   outboundProxyEnabled?: boolean
   outboundProxyUrl?: string
   outboundNoProxy?: string
+  agnesCooldownUrl?: string
+  agnesTriggerToken?: string
+  agnesTriggerTokenConfigured?: boolean
   providerStrategies?: Record<string, ProviderStrategyConfig>
   /**
    * Sidebar layout: the entry ids the operator hid, and the arrangement they
@@ -644,6 +649,7 @@ export interface ProxyPool {
   urls?: string[]
   noProxy?: string
   strictProxy?: boolean
+  providerScope?: string
   hasRelayToken?: boolean
   /** Write-only: sent to set/replace the per-pool x-relay-auth token. Never returned by the API. */
   relayToken?: string
@@ -1616,6 +1622,15 @@ export const api = {
       body: JSON.stringify(body),
     })
   },
+  bulkUpdateConnectionProxy: (payload: {
+    connectionIds?: string[]
+    proxyPoolId?: string | null
+    assignments?: Array<{ id: string; proxyPoolId: string | null }>
+  }) =>
+    request<{ status: string; updated: number }>('/api/connections/bulk-proxy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   // reorderConnection moves a connection one slot up or down inside its
   // provider pool. The swap plus the 1..N renumbering happens server-side in a
   // single SQLite transaction, so the pool can never end up with two rows

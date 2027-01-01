@@ -94,3 +94,89 @@ func TestHandleUpdateConnection_ProxyPoolBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleBulkUpdateConnectionProxy(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	if _, err := repo.RawDB().Exec(`CREATE TABLE IF NOT EXISTS proxyPools (
+		id TEXT PRIMARY KEY,
+		isActive INTEGER DEFAULT 1,
+		testStatus TEXT,
+		data TEXT NOT NULL,
+		createdAt TEXT NOT NULL,
+		updatedAt TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("failed to create proxyPools table: %v", err)
+	}
+	for _, pid := range []string{"pool-a", "pool-b"} {
+		if _, err := repo.RawDB().Exec(
+			`INSERT INTO proxyPools (id, isActive, data, createdAt, updatedAt) VALUES (?, 1, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			pid, `{"name":"`+pid+`","proxyUrl":"http://127.0.0.1:8080"}`,
+		); err != nil {
+			t.Fatalf("seed proxy pool %s: %v", pid, err)
+		}
+	}
+
+	router := setupTestRouter(repo)
+	for i, id := range []string{"ag-1", "ag-2", "ag-3"} {
+		prio := i + 1
+		if err := repo.CreateProviderConnectionFull(id, "antigravity", "oauth", "AG-"+id, &prio, `{"accessToken":"tok-`+id+`"}`); err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+
+	postBulk := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/connections/bulk-proxy", bytes.NewReader([]byte(body)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Assign pool-a to ag-1 and ag-2 only, leaving ag-3 untouched.
+	rec := postBulk(`{"connectionIds":["ag-1","ag-2"],"proxyPoolId":"pool-a"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bulk bind = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Updated int `json:"updated"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.Updated != 2 {
+		t.Fatalf("updated = %d, want 2", resp.Updated)
+	}
+	for _, id := range []string{"ag-1", "ag-2"} {
+		d := readConnectionData(t, repo, id)
+		if d["proxyPoolId"] != "pool-a" {
+			t.Errorf("%s proxyPoolId = %v, want pool-a", id, d["proxyPoolId"])
+		}
+		if d["accessToken"] != "tok-"+id {
+			t.Errorf("%s accessToken lost: %v", id, d["accessToken"])
+		}
+	}
+	if d3 := readConnectionData(t, repo, "ag-3"); d3["proxyPoolId"] != nil {
+		t.Errorf("ag-3 should remain unassigned, got %v", d3["proxyPoolId"])
+	}
+
+	// Mixed assignments (e.g. rotate) + unbind in one batch, plus priority untouched.
+	rec = postBulk(`{"assignments":[{"id":"ag-1","proxyPoolId":null},{"id":"ag-3","proxyPoolId":"pool-b"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bulk assignments = %d: %s", rec.Code, rec.Body.String())
+	}
+	if d1 := readConnectionData(t, repo, "ag-1"); d1["proxyPoolId"] != nil {
+		t.Errorf("ag-1 should be unbound, got %v", d1["proxyPoolId"])
+	}
+	if d3 := readConnectionData(t, repo, "ag-3"); d3["proxyPoolId"] != "pool-b" {
+		t.Errorf("ag-3 proxyPoolId = %v, want pool-b", d3["proxyPoolId"])
+	}
+
+	// Unknown pool rejects the whole batch atomically.
+	rec = postBulk(`{"connectionIds":["ag-2","ag-3"],"proxyPoolId":"missing-pool"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown pool expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if d2 := readConnectionData(t, repo, "ag-2"); d2["proxyPoolId"] != "pool-a" {
+		t.Errorf("ag-2 changed after rejected batch: %v", d2["proxyPoolId"])
+	}
+}

@@ -24,6 +24,12 @@
     type PoolSortOption,
     type PoolStatusFilter
   } from './proxypools/helpers'
+  import {
+    buildCloudflareDeployBatch,
+    buildDenoDeployBatch,
+    buildTokenDeployBatch,
+    formatBulkDeployPreview,
+  } from './proxypools/deployBulk'
 
   interface BulkOutcome {
     ok: number
@@ -42,6 +48,7 @@
     name: string
     proxyUrl: string
     noProxy: string
+    providerScope: string
     isActive: boolean
     strictProxy: boolean
   }
@@ -51,6 +58,7 @@
       name: data.name || '',
       proxyUrl: data.proxyUrl || '',
       noProxy: data.noProxy || '',
+      providerScope: data.providerScope || '',
       isActive: data.isActive !== false,
       strictProxy: data.strictProxy === true,
     }
@@ -80,7 +88,26 @@
   let saving = $state(false)
   let importing = $state(false)
   let deploying = $state(false)
+  let deployProgress = $state({ done: 0, total: 0 })
+  let showCloudflareTokens = $state(false)
   let testingId = $state<string | null>(null)
+
+  let cloudflareBatch = $derived(
+    buildCloudflareDeployBatch(
+      cloudflareForm.accountId,
+      cloudflareForm.apiToken,
+      cloudflareForm.projectName
+    )
+  )
+  let vercelBatch = $derived(
+    buildTokenDeployBatch(vercelForm.vercelToken, vercelForm.projectName, 'vercel-relay')
+  )
+  let denoBatch = $derived(
+    buildDenoDeployBatch(denoForm.denoToken, denoForm.orgDomain, denoForm.projectName)
+  )
+  let netlifyBatch = $derived(
+    buildTokenDeployBatch(netlifyForm.netlifyToken, netlifyForm.projectName, 'netlify-relay')
+  )
   let selectedIds = $state<string[]>([])
   let healthChecking = $state(false)
   let healthProgress = $state({ current: 0, total: 0 })
@@ -219,6 +246,7 @@
 
   function openVercelModal() {
     vercelForm = { vercelToken: '', projectName: 'vercel-relay' }
+    deployProgress = { done: 0, total: 0 }
     showVercelModal = true
   }
 
@@ -229,6 +257,8 @@
 
   function openCloudflareModal() {
     cloudflareForm = { accountId: '', apiToken: '', projectName: 'cloudflare-relay' }
+    deployProgress = { done: 0, total: 0 }
+    showCloudflareTokens = false
     showCloudflareModal = true
   }
 
@@ -239,6 +269,7 @@
 
   function openDenoModal() {
     denoForm = { denoToken: '', orgDomain: '', projectName: '' }
+    deployProgress = { done: 0, total: 0 }
     showDenoModal = true
   }
 
@@ -249,6 +280,7 @@
 
   function openNetlifyModal() {
     netlifyForm = { netlifyToken: '', projectName: 'netlify-relay' }
+    deployProgress = { done: 0, total: 0 }
     showNetlifyModal = true
   }
 
@@ -262,6 +294,7 @@
       name: formData.name.trim(),
       proxyUrl: formData.proxyUrl.trim(),
       noProxy: formData.noProxy.trim(),
+      providerScope: formData.providerScope.trim(),
       isActive: formData.isActive === true,
       strictProxy: formData.strictProxy === true,
     }
@@ -649,82 +682,113 @@
     }
   }
 
-  async function handleVercelDeploy() {
-    if (!vercelForm.vercelToken.trim()) return
+  async function runBulkRelayDeploy<T>(
+    label: string,
+    entries: T[],
+    deployOne: (entry: T) => Promise<{ proxyUrl?: string; deployUrl?: string }>,
+    onAllSucceeded: () => void,
+  ) {
+    if (entries.length === 0) return
     deploying = true
+    deployProgress = { done: 0, total: entries.length }
+    const urls: string[] = []
+    const failures: string[] = []
     try {
-      const data = await api.deployVercelRelay({
-        vercelToken: vercelForm.vercelToken.trim(),
-        projectName: vercelForm.projectName.trim() || undefined,
-      })
-      await fetchProxyPools()
-      closeVercelModal()
-      notifications.success(`Deployed: ${data.deployUrl || data.proxyUrl || ''}`)
-    } catch (err) {
-      console.log('Error deploying Vercel relay:', err)
-      notifications.error(err instanceof Error ? err.message : 'Deploy failed')
+      for (let i = 0; i < entries.length; i++) {
+        try {
+          const data = await deployOne(entries[i])
+          urls.push(data.deployUrl || data.proxyUrl || `#${i + 1}`)
+        } catch (err) {
+          failures.push(`#${i + 1}: ${err instanceof Error ? err.message : 'Deploy failed'}`)
+        }
+        deployProgress = { done: i + 1, total: entries.length }
+      }
+      if (urls.length > 0) {
+        await fetchProxyPools()
+      }
+      if (failures.length === 0) {
+        onAllSucceeded()
+        notifications.success(
+          urls.length === 1
+            ? `Deployed: ${urls[0]}`
+            : `Deployed ${urls.length} ${label} relays`
+        )
+      } else {
+        if (urls.length > 0) {
+          notifications.success(`Deployed ${urls.length}/${entries.length} ${label} relays`)
+        }
+        notifications.error(failures.slice(0, 3).join(' | '))
+      }
     } finally {
       deploying = false
+      deployProgress = { done: 0, total: 0 }
     }
+  }
+
+  async function handleVercelDeploy() {
+    if (vercelBatch.length === 0) return
+    await runBulkRelayDeploy(
+      'Vercel',
+      vercelBatch,
+      (entry) =>
+        api.deployVercelRelay({
+          vercelToken: entry.token,
+          projectName: entry.projectName,
+        }),
+      () => {
+        showVercelModal = false
+      },
+    )
   }
 
   async function handleCloudflareDeploy() {
-    if (!cloudflareForm.accountId.trim() || !cloudflareForm.apiToken.trim()) return
-    deploying = true
-    try {
-      const data = await api.deployCloudflareRelay({
-        accountId: cloudflareForm.accountId.trim(),
-        apiToken: cloudflareForm.apiToken.trim(),
-        projectName: cloudflareForm.projectName.trim() || undefined,
-      })
-      await fetchProxyPools()
-      closeCloudflareModal()
-      notifications.success(`Deployed: ${data.deployUrl || data.proxyUrl || ''}`)
-    } catch (err) {
-      console.log('Error deploying Cloudflare relay:', err)
-      notifications.error(err instanceof Error ? err.message : 'Deploy failed')
-    } finally {
-      deploying = false
-    }
+    if (cloudflareBatch.error || cloudflareBatch.entries.length === 0) return
+    await runBulkRelayDeploy(
+      'Cloudflare',
+      cloudflareBatch.entries,
+      (entry) =>
+        api.deployCloudflareRelay({
+          accountId: entry.accountId,
+          apiToken: entry.apiToken,
+          projectName: entry.projectName,
+        }),
+      () => {
+        showCloudflareModal = false
+      },
+    )
   }
 
   async function handleDenoDeploy() {
-    if (!denoForm.denoToken.trim() || !denoForm.orgDomain.trim()) return
-    deploying = true
-    try {
-      const data = await api.deployDenoRelay({
-        denoToken: denoForm.denoToken.trim(),
-        orgDomain: denoForm.orgDomain.trim(),
-        projectName: denoForm.projectName.trim() || undefined,
-      })
-      await fetchProxyPools()
-      closeDenoModal()
-      notifications.success(`Deployed: ${data.deployUrl || data.proxyUrl || ''}`)
-    } catch (err) {
-      console.log('Error deploying Deno relay:', err)
-      notifications.error(err instanceof Error ? err.message : 'Deploy failed')
-    } finally {
-      deploying = false
-    }
+    if (denoBatch.error || denoBatch.entries.length === 0) return
+    await runBulkRelayDeploy(
+      'Deno',
+      denoBatch.entries,
+      (entry) =>
+        api.deployDenoRelay({
+          denoToken: entry.token,
+          orgDomain: entry.orgDomain,
+          projectName: entry.projectName,
+        }),
+      () => {
+        showDenoModal = false
+      },
+    )
   }
 
   async function handleNetlifyDeploy() {
-    if (!netlifyForm.netlifyToken.trim()) return
-    deploying = true
-    try {
-      const data = await api.deployNetlifyRelay({
-        netlifyToken: netlifyForm.netlifyToken.trim(),
-        projectName: netlifyForm.projectName.trim() || undefined,
-      })
-      await fetchProxyPools()
-      closeNetlifyModal()
-      notifications.success(`Deployed: ${data.deployUrl || data.proxyUrl || ''}`)
-    } catch (err) {
-      console.log('Error deploying Netlify relay:', err)
-      notifications.error(err instanceof Error ? err.message : 'Deploy failed')
-    } finally {
-      deploying = false
-    }
+    if (netlifyBatch.length === 0) return
+    await runBulkRelayDeploy(
+      'Netlify',
+      netlifyBatch,
+      (entry) =>
+        api.deployNetlifyRelay({
+          netlifyToken: entry.token,
+          projectName: entry.projectName,
+        }),
+      () => {
+        showNetlifyModal = false
+      },
+    )
   }
 </script>
 
@@ -754,6 +818,24 @@
     placeholder="localhost,127.0.0.1,.internal"
     hint="Comma-separated hosts/domains to bypass proxy"
   />
+
+  <div class="flex flex-col gap-1.5">
+    <label for="poolProviderScope" class="text-xs font-medium text-text-main">
+      Provider Scope
+    </label>
+    <select
+      id="poolProviderScope"
+      bind:value={formData.providerScope}
+      disabled={saving}
+      class="w-full rounded-[10px] border border-border bg-surface px-3 py-2 text-sm text-text-main focus:border-primary focus:outline-none"
+    >
+      <option value="">All providers (shared)</option>
+      <option value="agnes">Agnes AI only (5-account block rotation, hidden elsewhere)</option>
+    </select>
+    <p class="text-xs text-text-muted">
+      Scoped pools only appear under that provider and power automatic 5-account WARP blocks for Agnes.
+    </p>
+  </div>
 
   <div
     class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -1067,6 +1149,11 @@
                         {latencyBadge.text}
                       </Badge>
                     {/if}
+                    {#if pool.providerScope === 'agnes'}
+                      <Badge variant="primary" size="sm">
+                        Agnes only
+                      </Badge>
+                    {/if}
                     <Badge variant={pool.isActive ? 'success' : 'default'} size="sm">
                       {pool.isActive ? 'active' : 'inactive'}
                     </Badge>
@@ -1167,10 +1254,10 @@
             label="Vercel API Token"
             type="password"
             bind:value={vercelForm.vercelToken}
-            placeholder="your-vercel-api-token"
+            placeholder="token1|token2|token3"
           />
           <p class="text-xs text-text-muted mt-1">
-            Token is used once for deployment and not stored.
+            Token is used once and not stored. Separate multiple tokens with <code>|</code> for bulk deploy.
             <a
               href="https://vercel.com/account/tokens"
               target="_blank"
@@ -1184,16 +1271,27 @@
         <Input
           label="Project Name"
           bind:value={vercelForm.projectName}
-          placeholder="my-relay"
-          hint="Unique name for your Vercel project. Leave empty for auto-generated name."
+          placeholder="vercel-relay"
+          hint="Bulk mode prefixes names automatically: 1-name, 2-name, 3-name..."
         />
+        {#if vercelBatch.length > 1}
+          <p class="rounded-md border border-blue-500/20 bg-blue-500/5 px-3 py-2 text-xs text-text-main">
+            Bulk deploy: <b>{vercelBatch.length}</b> relays ({formatBulkDeployPreview(vercelBatch.map((e) => e.projectName))})
+          </p>
+        {/if}
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Button
             fullWidth
             onclick={handleVercelDeploy}
-            disabled={!vercelForm.vercelToken.trim() || deploying}
+            disabled={vercelBatch.length === 0 || deploying}
           >
-            {deploying ? 'Deploying... (may take ~1 min)' : 'Deploy'}
+            {deploying
+              ? deployProgress.total > 1
+                ? `Deploying ${deployProgress.done}/${deployProgress.total}...`
+                : 'Deploying... (may take ~1 min)'
+              : vercelBatch.length > 1
+                ? `Deploy ${vercelBatch.length} Relays`
+                : 'Deploy'}
           </Button>
           <Button fullWidth variant="ghost" onclick={closeVercelModal} disabled={deploying}>
             Cancel
@@ -1235,18 +1333,28 @@
         <Input
           label="Account ID"
           bind:value={cloudflareForm.accountId}
-          placeholder="your-cloudflare-account-id"
-          hint="Found on the right side of the Cloudflare dashboard overview page."
+          placeholder="acc_id_1|acc_id_2|acc_id_3"
+          hint="Found on Cloudflare overview. Separate multiple IDs with | for bulk deploy (1 shared ID or 1-to-1 per token)."
         />
         <div>
+          <div class="flex items-center justify-between mb-1">
+            <label for="cf-api-token" class="text-sm font-medium text-text-main">API Token</label>
+            <button
+              type="button"
+              onclick={() => (showCloudflareTokens = !showCloudflareTokens)}
+              class="text-xs text-primary hover:underline cursor-pointer"
+            >
+              {showCloudflareTokens ? 'Hide' : 'Show'}
+            </button>
+          </div>
           <Input
-            label="API Token"
-            type="password"
+            id="cf-api-token"
+            type={showCloudflareTokens ? 'text' : 'password'}
             bind:value={cloudflareForm.apiToken}
-            placeholder="your-cloudflare-api-token"
+            placeholder="token_1|token_2|token_3"
           />
           <p class="text-xs text-text-muted mt-1">
-            Requires "Workers Scripts: Edit" permission.
+            Requires "Workers Scripts: Edit" permission. Separate multiple tokens with <code>|</code>.
             <a
               href="https://dash.cloudflare.com/profile/api-tokens"
               target="_blank"
@@ -1260,18 +1368,33 @@
         <Input
           label="Worker Name"
           bind:value={cloudflareForm.projectName}
-          placeholder="my-relay"
-          hint="Unique name for your Cloudflare Worker. Leave empty for auto-generated name."
+          placeholder="cloudflare-relay"
+          hint="Bulk mode prefixes names automatically: 1-name, 2-name, 3-name, 4-name..."
         />
+        {#if cloudflareBatch.error}
+          <p class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+            {cloudflareBatch.error}
+          </p>
+        {:else if cloudflareBatch.entries.length > 1}
+          <p class="rounded-md border border-orange-500/20 bg-orange-500/5 px-3 py-2 text-xs text-text-main">
+            Bulk deploy: <b>{cloudflareBatch.entries.length}</b> workers ({formatBulkDeployPreview(cloudflareBatch.entries.map((e) => e.projectName))})
+          </p>
+        {/if}
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Button
             fullWidth
             onclick={handleCloudflareDeploy}
-            disabled={!cloudflareForm.accountId.trim() ||
-              !cloudflareForm.apiToken.trim() ||
+            disabled={Boolean(cloudflareBatch.error) ||
+              cloudflareBatch.entries.length === 0 ||
               deploying}
           >
-            {deploying ? 'Deploying...' : 'Deploy Worker'}
+            {deploying
+              ? deployProgress.total > 1
+                ? `Deploying ${deployProgress.done}/${deployProgress.total}...`
+                : 'Deploying...'
+              : cloudflareBatch.entries.length > 1
+                ? `Deploy ${cloudflareBatch.entries.length} Workers`
+                : 'Deploy Worker'}
           </Button>
           <Button fullWidth variant="ghost" onclick={closeCloudflareModal} disabled={deploying}>
             Cancel
@@ -1313,31 +1436,46 @@
             label="Deno Deploy API Token"
             type="password"
             bind:value={denoForm.denoToken}
-            placeholder="ddo_xxxxxxxxxxxxxxxx"
+            placeholder="ddo_1|ddo_2|ddo_3"
           />
           <p class="text-xs text-text-muted mt-1">
-            Token is used once for deployment, not stored. Found in Organization Settings.
+            Token is used once and not stored. Separate multiple tokens with <code>|</code> for bulk deploy.
           </p>
         </div>
         <Input
           label="Organization Domain"
           bind:value={denoForm.orgDomain}
-          placeholder="your-org.deno.net"
-          hint="Organization's default domain. Your relay URL will be in the format: https://my-relay.your-org.deno.net"
+          placeholder="org1.deno.net|org2.deno.net"
+          hint="One shared domain or |-separated per token."
         />
         <Input
           label="App Name"
           bind:value={denoForm.projectName}
           placeholder="deno-relay"
-          hint="Unique app name. Leave empty for auto-generated name."
+          hint="Bulk mode prefixes names automatically: 1-name, 2-name, 3-name..."
         />
+        {#if denoBatch.error}
+          <p class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+            {denoBatch.error}
+          </p>
+        {:else if denoBatch.entries.length > 1}
+          <p class="rounded-md border border-border bg-surface-2 px-3 py-2 text-xs text-text-main">
+            Bulk deploy: <b>{denoBatch.entries.length}</b> relays ({formatBulkDeployPreview(denoBatch.entries.map((e) => e.projectName))})
+          </p>
+        {/if}
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Button
             fullWidth
             onclick={handleDenoDeploy}
-            disabled={!denoForm.denoToken.trim() || !denoForm.orgDomain.trim() || deploying}
+            disabled={Boolean(denoBatch.error) || denoBatch.entries.length === 0 || deploying}
           >
-            {deploying ? 'Deploying...' : 'Deploy Relay'}
+            {deploying
+              ? deployProgress.total > 1
+                ? `Deploying ${deployProgress.done}/${deployProgress.total}...`
+                : 'Deploying...'
+              : denoBatch.entries.length > 1
+                ? `Deploy ${denoBatch.entries.length} Relays`
+                : 'Deploy Relay'}
           </Button>
           <Button fullWidth variant="ghost" onclick={closeDenoModal} disabled={deploying}>
             Cancel
@@ -1384,23 +1522,36 @@
             label="Netlify API Token"
             type="password"
             bind:value={netlifyForm.netlifyToken}
-            placeholder="nfp_xxxxxxxxxxxxxxxx"
+            placeholder="nfp_1|nfp_2|nfp_3"
           />
-          <p class="text-xs text-text-muted mt-1">Token is used once for deployment, not stored.</p>
+          <p class="text-xs text-text-muted mt-1">
+            Token is used once and not stored. Separate multiple tokens with <code>|</code> for bulk deploy.
+          </p>
         </div>
         <Input
           label="Site Name"
           bind:value={netlifyForm.projectName}
           placeholder="netlify-relay"
-          hint="Unique site name (lowercase letters, numbers, hyphens). Your relay URL will be https://site-name.netlify.app/.netlify/functions/relay"
+          hint="Bulk mode prefixes names automatically: 1-name, 2-name, 3-name..."
         />
+        {#if netlifyBatch.length > 1}
+          <p class="rounded-md border border-border bg-surface-2 px-3 py-2 text-xs text-text-main">
+            Bulk deploy: <b>{netlifyBatch.length}</b> relays ({formatBulkDeployPreview(netlifyBatch.map((e) => e.projectName))})
+          </p>
+        {/if}
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Button
             fullWidth
             onclick={handleNetlifyDeploy}
-            disabled={!netlifyForm.netlifyToken.trim() || deploying}
+            disabled={netlifyBatch.length === 0 || deploying}
           >
-            {deploying ? 'Deploying...' : 'Deploy Relay'}
+            {deploying
+              ? deployProgress.total > 1
+                ? `Deploying ${deployProgress.done}/${deployProgress.total}...`
+                : 'Deploying...'
+              : netlifyBatch.length > 1
+                ? `Deploy ${netlifyBatch.length} Relays`
+                : 'Deploy Relay'}
           </Button>
           <Button fullWidth variant="ghost" onclick={closeNetlifyModal} disabled={deploying}>
             Cancel

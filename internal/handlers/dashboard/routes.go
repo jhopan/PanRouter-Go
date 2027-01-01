@@ -161,6 +161,8 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 		// Connections
 		r.Get("/connections", h.HandleGetConnections)
 		r.Post("/connections", h.HandleCreateConnection)
+		r.Post("/connections/bulk-proxy", h.HandleBulkUpdateConnectionProxy)
+		r.Post("/providers/bulk-proxy", h.HandleBulkUpdateConnectionProxy)
 		r.Put("/connections/{id}", h.HandleUpdateConnection)
 		r.Put("/providers/{id}", h.HandleUpdateConnection)
 		r.Delete("/connections/{id}", h.HandleDeleteConnection)
