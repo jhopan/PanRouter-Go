@@ -1,5 +1,11 @@
 # Changelog
 
+## [v1.0.38] - 2027-01-02
+
+### Fixed
+- **A recovered account no longer keeps a stale "Quota Exhausted (429)" badge.** `ClearConnectionRateLimit` now drops `errorCode` and `lastErrorAt` along with the cooldown and quota park, matching upstream `clearAccountError` (`src/sse/services/auth.js:620-627`). Before, a successful request cleared the lock dates but left `errorCode: 429`, and the dashboard badge falls back to `errorCode` once no lock date remains — so an account serving traffic fine (e.g. Agnes `Key 16`, 110/110 requests successful) still displayed "Quota Exhausted (429)".
+- Verified with `go test ./internal/db/... -run "TestClearConnectionRateLimit|TestClearExpired|TestReleaseConnectionBlocks|TestResetConnectionHealthState|TestLockConnectionQuotaExhausted" -count=1` (extended `TestClearConnectionRateLimit_ClearsTheQuotaPark` to assert `errorCode` and `lastErrorAt` are null after a served request).
+
 ## [v1.0.37] - 2027-01-01
 
 ### Fixed
