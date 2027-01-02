@@ -232,6 +232,14 @@ func TestClearConnectionRateLimit_ClearsTheQuotaPark(t *testing.T) {
 	if stored["rateLimitedUntil"] != nil {
 		t.Errorf("rateLimitedUntil = %v, want null", stored["rateLimitedUntil"])
 	}
+	// A leftover errorCode 429 is what the dashboard badge reads once the lock
+	// dates are gone, so a recovered account must not keep it.
+	if stored["errorCode"] != nil {
+		t.Errorf("errorCode = %v, want null", stored["errorCode"])
+	}
+	if stored["lastErrorAt"] != nil {
+		t.Errorf("lastErrorAt = %v, want null", stored["lastErrorAt"])
+	}
 }
 
 // TestResetConnectionHealthState_ClearsTheQuotaPark pins the park's lifetime on

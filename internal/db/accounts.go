@@ -173,6 +173,11 @@ func (r *Repo) LockConnectionRateLimit(connID string, until time.Time, backoffLe
 // The quota park goes with it: a served request is the same proof of a usable
 // account whether the park was a throttle or a spent budget, and upstream drops
 // quotaExhaustedUntil in the same update.
+//
+// errorCode and lastErrorAt go too (upstream clearAccountError,
+// src/sse/services/auth.js:620-627). Left behind, a stale 429 kept the dashboard
+// badge "Quota Exhausted (429)" on a healthy account that was serving traffic
+// again, because the badge falls back to errorCode when no lock date remains.
 func (r *Repo) ClearConnectionRateLimit(connID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.Exec(
@@ -181,6 +186,8 @@ func (r *Repo) ClearConnectionRateLimit(connID string) error {
 		   '$.rateLimitedUntil', NULL,
 		   '$.quotaExhaustedUntil', NULL,
 		   '$.lastError', NULL,
+		   '$.errorCode', NULL,
+		   '$.lastErrorAt', NULL,
 		   '$.status', 'active',
 		   '$.testStatus', 'active',
 		   '$.backoffLevel', 0),
